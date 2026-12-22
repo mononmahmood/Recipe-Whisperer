@@ -26,6 +26,18 @@ If you redistribute or adapt this cookbook data, you must follow the terms of CC
 - Data license: **Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)** — https://creativecommons.org/licenses/by-sa/4.0/
 - Notes: bundled English recipe texts joined from the corpus; recipes originate from Wikibooks/Wikisource-based sources with provenance recorded by the corpus. Some English text in the source corpus may be machine-translated. Each recipe record includes a provenance/source link.
 
+### Extra open recipe collections (`extra-recipes-data.js`)
+
+- **TheMealDB snapshot**: https://www.themealdb.com/ — full public API meal records with photos, publisher links, and videos.
+- **DummyJSON Recipes**: https://dummyjson.com/recipes — structured dishes with times and images.
+- **Forkgasm**: https://github.com/LeaVerou/forkgasm — community-curated recipes and images.
+- **JSON Cookbook**: https://github.com/micahcochran/json-cookbook — schema.org recipe records (see source repository `licenses-100.md` for per-publisher terms).
+- **Open RecipeDB**: https://github.com/tabatkins/recipe-db — structured recipes with times, servings, and tags.
+
+### Recipe photos
+
+Where an original recipe source does not include a photo, `tools/enrich_photos.py` resolves dish photographs from English Wikipedia (`pageimages`) and Wikimedia Commons bitmap search, subject to each file's respective Commons/Wikipedia license. Broken or unreachable images gracefully fall back to generated dish title cards.
+
 ## Live recipe records
 
 The app can fetch recipe records at runtime from [TheMealDB](https://www.themealdb.com/). Those records, images, and any publisher/video links belong to their respective owners and are subject to TheMealDB's terms and the original publishers' rights. The app links to original sources rather than republishing full publisher pages.

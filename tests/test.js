@@ -151,6 +151,13 @@ async function newPage(viewport = { width: 1280, height: 950 }) {
       body: "const OPENCORPUS_RECIPES=[];const OPENCORPUS_LICENSE={name:'open-recipe-corpus',license:'CC BY-SA 4.0',url:'https://github.com/Rippy1911/open-recipe-corpus'};if(typeof module!=='undefined')module.exports={OPENCORPUS_RECIPES,OPENCORPUS_LICENSE};"
     });
   });
+  await page.route('**/extra-recipes-data.js', async route => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/javascript',
+      body: "const EXTRA_RECIPES=[];const EXTRA_SOURCES_LICENSE={name:'Curated Open Recipe Sources',license:'Mixed',url:'https://www.themealdb.com/'};if(typeof module!=='undefined')module.exports={EXTRA_RECIPES,EXTRA_SOURCES_LICENSE};"
+    });
+  });
   await page.route('https://www.themealdb.com/api/json/v1/1/**', async route => {
     const body = fixtures.responseFor(route.request().url());
     await route.fulfill({
@@ -201,6 +208,8 @@ async function waitScanDone(page, scanned) {
     const copy = document.querySelector('#scanCopy')?.textContent || '';
     const busy = /Updating|Scanning|Searching|Reading|Finding/i.test(meta + title + copy);
     if (busy) return false;
+    // A zero-result scan legitimately reports 0 checked candidates.
+    if (/Found\s+0\s+recipes|No matches yet/i.test(copy)) return true;
     return n == null ? scannedNow >= 0 : scannedNow >= Number(n) || (Number(n) > 0 && scannedNow > 0);
   }, scanned, { timeout: 25000 });
   // small settle for rendering
@@ -344,7 +353,10 @@ async function testMeasurementScaling(page) {
     range: LiveAPI.scaleMeasure('1-2 tbsp', 2),
     decimal: LiveAPI.scaleMeasure('1.5 kg', 2),
     plain: LiveAPI.scaleMeasure('2 cloves', 0.5),
-    unchanged: LiveAPI.scaleMeasure('to taste', 2)
+    unchanged: LiveAPI.scaleMeasure('to taste', 2),
+    approx: LiveAPI.scaleMeasure('About 1 liter', 0.5),
+    paren: LiveAPI.scaleMeasure('1 lb (450 g)', 0.5),
+    parenName: LiveAPI.scaleParentheticals('(450 g) waxy potatoes', 0.5)
   }));
   assert.deepEqual(scaled, {
     half: '1 tsp',
@@ -354,8 +366,36 @@ async function testMeasurementScaling(page) {
     range: '2–4 tbsp',
     decimal: '3 kg',
     plain: '1 clove',
-    unchanged: 'to taste'
+    unchanged: 'to taste',
+    approx: 'About ½ liter',
+    paren: '½ lb (225 g)',
+    parenName: '(225 g) waxy potatoes'
   });
+
+  // Strict diet veto: mislabeled "Vegetarian" dish containing meat/fish must fail.
+  const veto = await page.evaluate(() => ({
+    badVeg: LiveAPI.dietFlags({
+      title: 'Vietnamese veg parcels',
+      category: 'Vegetarian',
+      tags: ['Vegetarian'],
+      ingredients: [{ name: 'Chicken Breast', family: 'chicken' }, { name: 'Fish Sauce', family: 'fish sauce' }]
+    }),
+    goodVegan: LiveAPI.dietFlags({
+      title: 'Chickpea Curry',
+      category: 'Vegan',
+      tags: ['Vegan'],
+      ingredients: [{ name: 'Chickpeas', family: 'chickpea' }, { name: 'Coconut Milk', family: 'coconut milk' }, { name: 'Eggplant', family: 'aubergine' }]
+    }),
+    dairyVegan: LiveAPI.dietFlags({
+      title: 'Creamy Pasta',
+      category: 'Vegan',
+      tags: ['Vegan'],
+      ingredients: [{ name: 'Pasta', family: 'pasta' }, { name: 'Heavy Cream', family: 'cream' }]
+    })
+  }));
+  assert.deepEqual(veto.badVeg, { vegan: false, vegetarian: false });
+  assert.deepEqual(veto.goodVegan, { vegan: true, vegetarian: true });
+  assert.deepEqual(veto.dairyVegan, { vegan: false, vegetarian: true });
 
   await assertNoErrors(page);
   await assertNoStorage(page);
@@ -463,6 +503,37 @@ async function testBrowseWithoutIngredients(page) {
   await assertNoStorage(page);
 }
 
+async function testBrowseWithIngredients(page) {
+  await openApp(page);
+  await addIngredients(page, 'chicken');
+  await waitScanDone(page, 1);
+  assert.deepEqual(await cardTitles(page), ['Chicken Tacos']);
+
+  // Browse picks must ignore the ingredient list, even while chips remain set.
+  await page.click('#browseBtn');
+  await waitScanDone(page, 1);
+  const browsed = await cardTitles(page);
+  assert.ok(browsed.length >= 3, `browse should show all gate-passing picks, got ${browsed.join(', ')}`);
+  assert.ok(browsed.includes('Chickpea & Spinach Curry'), `browse stuck on ingredients: ${browsed.join(', ')}`);
+  assert.ok(!browsed.includes('Weeknight Pantry Cake'), 'browse showed a recipe below the gate');
+  assert.match(await page.textContent('#resultsTitle'), /found/i);
+
+  await page.click('#cards [data-open="1004"]');
+  await page.waitForSelector('#recipeSheet.is-open');
+  const body = await page.textContent('#sheetBody');
+  assert.match(body, /Browsing without an ingredient list/i);
+  assert.equal(await page.locator('[data-act="add-missing"]').count(), 0, 'browse mode offers add-missing');
+  await page.click('#sheetClose');
+
+  // Find recipes switches back to searching the selected ingredients.
+  await page.click('#scanBtn');
+  await waitScanDone(page, 1);
+  assert.deepEqual(await cardTitles(page), ['Chicken Tacos']);
+
+  await assertNoErrors(page);
+  await assertNoStorage(page);
+}
+
 async function testUnknownIngredient(page) {
   await openApp(page);
   await addIngredients(page, 'dragonfruit');
@@ -560,6 +631,79 @@ async function testIngredientChips(page) {
   await page.click('#clearChips');
   await page.waitForFunction(() => document.querySelectorAll('#chips .chip').length === 0);
   assert.equal(await page.textContent('#statPassed'), '0');
+
+  // Selecting "tomatoes" must not disable "canned tomatoes".
+  await page.click('#quickAdd [data-quick="tomatoes"]');
+  await page.waitForFunction(() => document.querySelector('#quickAdd [data-quick="tomatoes"]').disabled === true);
+  assert.equal(await page.evaluate(() => document.querySelector('#quickAdd [data-quick="canned tomatoes"]').disabled), false);
+
+  // Both can be added as separate chips with the same ingredient family, and
+  // removing one chip must not remove the other.
+  await page.click('#quickAdd [data-quick="canned tomatoes"]');
+  await waitScanDone(page, 1);
+  assert.equal(await page.locator('#chips .chip').count(), 2);
+  await page.click('#chips .chip:nth-child(2) [data-remove]');
+  await page.waitForFunction(() => document.querySelectorAll('#chips .chip').length === 1);
+  assert.match(await page.textContent('#chips .chip'), /tomatoes/i);
+  assert.doesNotMatch(await page.textContent('#chips .chip'), /canned/i);
+  await waitScanDone(page, 1);
+
+  await page.click('#quickAdd [data-quick="canned tomatoes"]');
+  await page.waitForFunction(() => document.querySelectorAll('#chips .chip').length === 2);
+
+  await assertNoErrors(page);
+  await assertNoStorage(page);
+}
+
+async function testStrictMatchMode(page) {
+  await openApp(page);
+  await addIngredients(page, '3 eggs, half an onion, canned tomatoes');
+  await waitScanDone(page, 1);
+
+  // Best match ranks the dish matching all 3 ingredients first.
+  const bestTitles = await cardTitles(page);
+  assert.equal(bestTitles[0], 'Shakshuka', `expected Shakshuka #1, got ${bestTitles.join(', ')}`);
+
+  // Switching to "All selected" strictly requires every selected ingredient.
+  await page.click('#matchChips [data-match="all"]');
+  await waitScanDone(page, 1);
+  assert.deepEqual(await cardTitles(page), ['Shakshuka']);
+  assert.match(await page.textContent('#scanCopy'), /Found 1 recipe from 1 match/);
+
+  // Selecting a pantry basic alongside main ingredients must still work in
+  // strict "All selected" mode (pantry items are excluded from missing counts).
+  await page.click('#clearChips');
+  await waitScanDone(page, 0);
+  await addIngredients(page, '3 eggs, half an onion, canned tomatoes, olive oil');
+  await waitScanDone(page, 1);
+  assert.deepEqual(await cardTitles(page), ['Shakshuka']);
+
+  await assertNoErrors(page);
+  await assertNoStorage(page);
+}
+
+async function testSortAndKeyword(page) {
+  await openApp(page);
+  await scanDefault(page);
+  assert.equal((await cardTitles(page)).length, 3);
+
+  // Quickest sort orders ascending by estimated time.
+  await page.selectOption('#sortSelect', 'time');
+  await waitScanDone(page, 1);
+  const times = await page.evaluate(() => state.results.map(r => r.time));
+  assert.deepEqual(times, [...times].sort((a, b) => a - b));
+
+  // Keyword filter narrows results, then clearing it restores them.
+  await page.fill('#keywordInput', 'chickpea');
+  await page.waitForFunction(() => {
+    const titles = [...document.querySelectorAll('#cards .card-title')].map(el => el.textContent.trim());
+    return titles.length === 1 && titles[0] === 'Chickpea & Spinach Curry';
+  }, null, { timeout: 10000 });
+  await page.fill('#keywordInput', '');
+  await page.waitForFunction(() => document.querySelectorAll('#cards .recipe-card').length === 3, null, { timeout: 10000 });
+
+  await page.selectOption('#sortSelect', 'fit');
+  await waitScanDone(page, 1);
 
   await assertNoErrors(page);
   await assertNoStorage(page);
@@ -668,10 +812,13 @@ async function testMobile(page) {
   await run('cuisine filter', testCuisineFilter);
   await run('diet filter', testDietFilter);
   await run('browse without ingredients', testBrowseWithoutIngredients);
+  await run('browse with ingredients', testBrowseWithIngredients);
   await run('unknown ingredient empty state', testUnknownIngredient);
   await run('single ingredient uses selected ingredient', testSingleIngredientUsesIt);
   await run('source directory and data policy', testSources);
   await run('ingredient chips and quick add', testIngredientChips);
+  await run('strict match mode and ranking', testStrictMatchMode);
+  await run('sort and keyword filter', testSortAndKeyword);
   await run('cook mode, steps and timer', testCookMode);
   await run('320px and 390px layouts', testMobile);
 
@@ -685,6 +832,25 @@ async function testMobile(page) {
     assert.ok(recipes.some(r => r.cuisine === 'Bangladeshi'), 'no Bangladeshi recipes');
     assert.ok(recipes.some(r => r.cuisine === 'Indian'), 'no Indian recipes');
     ok('bundled cookbook includes Bangladeshi and Indian recipes', `${recipes.length} recipes`);
+  });
+
+  await test('bundled extra sources and combined catalog size', async () => {
+    const extra = require('../assets/data/extra-recipes-data.js');
+    const recipes = extra.EXTRA_RECIPES || [];
+    assert.ok(recipes.length >= 1400, `expected extra recipe bundle, got ${recipes.length}`);
+    const ids = new Set(recipes.map(r => r.id));
+    assert.equal(ids.size, recipes.length, 'duplicate ids in extra recipe bundle');
+    assert.ok(recipes.every(r => r.title && Array.isArray(r.ingredients) && r.ingredients.length && Array.isArray(r.steps) && r.steps.length));
+    const origins = new Set(recipes.map(r => r.origin));
+    for (const origin of ['TheMealDB', 'DummyJSON', 'Forkgasm', 'JSON Cookbook', 'RecipeDB']) {
+      assert.ok(origins.has(origin), `missing origin ${origin}`);
+    }
+    const cookbook = require('../assets/data/cookbook-data.js').COOKBOOK_RECIPES || [];
+    const based = require('../assets/data/basedcooking-data.js').BASEDCOOKING_RECIPES || [];
+    const opencorpus = require('../assets/data/opencorpus-data.js').OPENCORPUS_RECIPES || [];
+    const total = recipes.length + cookbook.length + based.length + opencorpus.length;
+    assert.ok(total >= 4300, `expected combined bundled catalog >= 4300, got ${total}`);
+    ok('bundled extra sources and combined catalog size', `${total} recipes`);
   });
 
   for (const page of pages) {

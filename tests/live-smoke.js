@@ -177,11 +177,12 @@ async function waitFor(page, fn, label, timeout = 120000) {
     }))
   }));
 
-  assert.equal(scan.scanned, 32, `expected a 32-recipe batch, scanned ${scan.scanned}`);
-  assert.ok(scan.passed >= 1, 'no live recipe passed the gate');
+  assert.ok(scan.scanned >= 32, `expected at least a 32-recipe batch, scanned ${scan.scanned}`);
+  assert.ok(scan.passed >= 1, 'no recipe matched the ingredient search');
   assert.equal(scan.cards.length, scan.passed);
-  assert.ok(scan.cards.every(card => card.score >= 62), 'a card below the gate was shown');
+  assert.ok(scan.cards.length <= 36, `expected first page <= 36 cards, got ${scan.cards.length}`);
   assert.ok(scan.cards.every(card => card.title), 'a card is missing its title');
+  assert.ok(scan.cards.every(card => card.score > 0), 'a card is missing its score');
   step(`${scan.scanned} scanned, ${scan.passed} passed: ${scan.cards.map(c => `${c.title} (${c.score})`).join(' · ')}`);
   await settleImages(page);
   await page.screenshot({ path: path.join(SHOTS, 'live-02-results.png'), fullPage: true, animations: 'disabled' });

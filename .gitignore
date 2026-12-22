@@ -44,6 +44,8 @@ tmp/
 .cookbook-cache/
 .basedcooking-cache/
 .opencorpus-cache/
+.extra-sources-cache/
+.photo-cache/
 
 # Local packages / archives generated during work
 *.zip

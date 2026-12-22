@@ -26,8 +26,17 @@ const LiveAPI = (() => {
     ingredientPromise: null,
     details: new Map(),
     detailRaw: new Map(),
-    ingredientFilters: new Map()
+    ingredientFilters: new Map(),
+    familyIndex: new Map()
   };
+
+  const JUNK_TITLE_RE = /\b(grilled dog|dog meat|cat meat|store[- ]bought|test recipe|example recipe)\b/i;
+
+  const SAFE_PLANT_PHRASES_RE = /\b(?:egg\s*plant|aubergine|coconut\s+(?:milk|cream|butter|oil|yogurt)|(?:oat|almond|soy|soya|rice|cashew|hemp|pea|hazelnut)\s+(?:milk|cream|yogurt|butter)|(?:peanut|almond|cashew|sunflower|pumpkin\s*seed|apple|cocoa|shea)\s+butter|butternut(?:\s+squash)?|butter\s+beans?|cream\s+of\s+tartar|creamed\s+coconut|vegan\s+(?:butter|cheese|milk|cream|mayo|mayonnaise|bacon|chicken|beef|pork|sausage|ham|egg|honey|parmesan|mozzarella|feta|ricotta|yogurt)|vegetarian\s+(?:chicken|beef|pork|bacon|sausage|ham|turkey|duck|fish)|plant[- ]based\s+(?:chicken|beef|pork|bacon|sausage|meat|milk|cheese|butter|egg)|mock\s+(?:duck|chicken|beef|pork)|dairy[- ]free|non[- ]?dairy|egg[- ]free|nutritional\s+yeast)\b/gi;
+
+  const NON_VEGETARIAN_RE = /\b(?:chicken|beef|pork|lamb|veal|mutton|goat|venison|bison|rabbit|duck|goose|turkey|quail|pheasant|bacon|ham|prosciutto|pancetta|salami|pepperoni|chorizo|sausage|hot\s*dog|frankfurter|salami|mortadella|pastrami|steak|brisket|sirloin|ribeye|mince(?:d)?\s+(?:meat|beef|pork|lamb)|ground\s+(?:beef|pork|turkey|chicken|lamb)|liver|kidney|tripe|sweetbread|meatball|meat\s+broth|bone\s+broth|chicken\s+(?:stock|broth|bouillon|breast|thigh|wing|leg|drumstick|fat)|beef\s+(?:stock|broth|bouillon)|lard|suet|tallow|schmaltz|gelatin|gelatine|rennet|anchov(?:y|ies)|fish(?:\s+sauce|\s+stock|\s+broth|\s+paste)?|salmon|tuna|cod|haddock|halibut|tilapia|trout|mackerel|sardine|herring|sea\s*bass|snapper|catfish|mahi|swordfish|shrimp|prawn|crab|lobster|crawfish|crayfish|clam|mussel|oyster(?:\s+sauce)?|scallop|squid|calamari|octopus|bonito|dashi|katsuobushi|worcestershire|terasi|belacan|namp[hl]a|nuoc\s+mam)\b/i;
+
+  const NON_VEGAN_RE = /\b(?:eggs?|egg\s+(?:white|yolk|noodle)|milk|whole\s+milk|skim\s+milk|buttermilk|condensed\s+milk|evaporated\s+milk|milk\s+powder|cream|heavy\s+cream|double\s+cream|single\s+cream|whipping\s+cream|sour\s+cream|cr[eè]me\s+fra[iî]che|half[- ]and[- ]half|clotted\s+cream|butter|ghee|clarified\s+butter|cheese|cheddar|mozzarella|parmesan|parmigiano|pecorino|gruyere|gouda|feta|halloumi|paneer|ricotta|mascarpone|brie|camembert|stilton|roquefort|gorgonzola|emmentaler|monterey\s+jack|provolone|fontina|manchego|chevre|yogurt|yoghurt|kefir|curd|whey|casein|lactose|custard|ice\s+cream|mayonnaise|mayo|honey|beeswax|royal\s+jelly)\b/i;
 
   /* ------------------------------------------------------------
      small utilities
@@ -89,13 +98,16 @@ const LiveAPI = (() => {
       .toLowerCase();
     s = s.replace(/^\s*(?:\d+\s+\d+\s*\/\s*\d+|\d+\s*\/\s*\d+|\d+(?:[.,]\d+)?)\s*/, '');
 
-    // Remove stacked quantity words and articles: "half an onion" -> "onion".
+    // Remove stacked quantity words, articles and serving notes:
+    // "half an onion" -> "onion", "To taste Salt" -> "salt".
     const prefixes = /^(?:a|an|some|half|quarter|one|two|three|four|five|six|seven|eight|nine|ten|cups?|tbsp|tsp|grams?|g|kg|ml|l|ounces?|oz|pounds?|lb|cans?|tins?|packs?|packets?|cloves?|slices?|sprigs?|bunch(?:es)?|handfuls?|pinches?)\s+/;
+    const notes = /^(?:to taste|to serve|to garnish|for serving|for garnish|for frying|for deep[- ]frying|for dusting|for greasing|as needed|optional|plus more(?: for serving)?|more for serving)\s+/;
     let previous = '';
     while (s !== previous) {
       previous = s;
-      s = s.replace(prefixes, '');
+      s = s.replace(prefixes, '').replace(notes, '');
     }
+    s = s.replace(/\s+(?:to taste|to serve|to garnish|as needed|optional|plus more)$/, '');
     return clean(s).replace(/[.,;:]$/, '');
   }
 
@@ -108,14 +120,16 @@ const LiveAPI = (() => {
       if (typeof COOKBOOK_RECIPES !== 'undefined' && Array.isArray(COOKBOOK_RECIPES)) out.push(...COOKBOOK_RECIPES);
       if (typeof BASEDCOOKING_RECIPES !== 'undefined' && Array.isArray(BASEDCOOKING_RECIPES)) out.push(...BASEDCOOKING_RECIPES);
       if (typeof OPENCORPUS_RECIPES !== 'undefined' && Array.isArray(OPENCORPUS_RECIPES)) out.push(...OPENCORPUS_RECIPES);
+      if (typeof EXTRA_RECIPES !== 'undefined' && Array.isArray(EXTRA_RECIPES)) out.push(...EXTRA_RECIPES);
     } catch (err) {}
     return out;
   };
 
   const COOKBOOK_QUANTITY = '(?:\\d+(?:[.,]\\d+)?\\s*[½¼¾⅓⅔⅛⅜⅝⅞⅕⅖⅗⅘⅙⅚]|\\d+\\s+\\d+\\s*\\/\\s*\\d+|\\d+\\s*\\/\\s*\\d+|\\d+(?:[.,]\\d+)?|[½¼¾⅓⅔⅛⅜⅝⅞⅕⅖⅗⅘⅙⅚])';
   const COOKBOOK_UNIT = '(?:cups?|tablespoons?|tbsp|teaspoons?|tsp|grams?|g|kg|kilograms?|ml|millilit(?:er|re)s?|lit(?:er|re)s?|l|ounces?|oz|pounds?|lbs?|cloves?|slices?|sprigs?|stalks?|bunch(?:es)?|handfuls?|pinch(?:es)?|cans?|tins?|packs?|packets?|heads?|pieces?|dashes?|drops?|sheets?|wedges?|fillets?|rashers?|knobs?|sticks?|cm|inch(?:es)?|medium|large|small|whole)';
+  const COOKBOOK_LEAD = '(?:(?:about|approx\\.?|approximately|around|roughly|nearly|up to|at least|scant|heaping|generous|~)\\s+)?';
   const COOKBOOK_MEASURE = new RegExp(
-    '^(' + COOKBOOK_QUANTITY + '(?:\\s*(?:-|–|to)\\s*' + COOKBOOK_QUANTITY + ')?\\s*' + COOKBOOK_UNIT + '?)\\s+(.+)$',
+    '^(' + COOKBOOK_LEAD + COOKBOOK_QUANTITY + '(?:\\s*(?:-|–|to)\\s*' + COOKBOOK_QUANTITY + ')?\\s*' + COOKBOOK_UNIT + '?(?:\\s*\\([^)]*\\d[^)]*\\))?)\\s+(.+)$',
     'i'
   );
 
@@ -139,25 +153,33 @@ const LiveAPI = (() => {
       return { name: part.name, measure: part.measure, family: cookbookFamily(part.name) };
     }).filter(item => item.name);
     const src = clean(record.source);
-    const isBased = /^bc-/.test(record.id || '') || /based\.cooking/.test(src);
-    const isOpen = /^oc-/.test(record.id || '') || /Rippy1911\/open-recipe-corpus|open-recipe-corpus/i.test(src);
-    const sourceName = isBased ? 'based.cooking' : isOpen ? 'open-recipe-corpus' : 'Wikibooks Cookbook';
-    let sourceHost = 'en.wikibooks.org';
-    try { if (src) sourceHost = new URL(src).hostname.replace(/^www\./, ''); } catch (e) {}
+    const id = String(record.id || '');
+    const isBased = /^bc-/.test(id) || /based\.cooking/.test(src);
+    const isOpen = /^oc-/.test(id) || /Rippy1911\/open-recipe-corpus|open-recipe-corpus/i.test(src);
+    const isExtra = !!record.origin;
+    const pubInfo = src ? sourceInfo(src) : { url: '', host: '', name: '', weight: 0 };
+    const sourceName = isExtra
+      ? (pubInfo.weight >= 12 ? pubInfo.name : clean(record.origin))
+      : (isBased ? 'based.cooking' : isOpen ? 'open-recipe-corpus' : 'Wikibooks Cookbook');
+    let sourceHost = pubInfo.host || 'en.wikibooks.org';
+    try { if (src && !pubInfo.host) sourceHost = new URL(src).hostname.replace(/^www\./, ''); } catch (e) {}
     if (isBased) sourceHost = 'based.cooking';
     if (isOpen) sourceHost = sourceHost || 'open-recipe-corpus';
-    const license = isBased
-      ? (typeof BASEDCOOKING_LICENSE !== 'undefined' ? BASEDCOOKING_LICENSE : { name: 'based.cooking', license: 'Unlicense', url: 'https://based.cooking/' })
-      : isOpen
-        ? (typeof OPENCORPUS_LICENSE !== 'undefined' ? OPENCORPUS_LICENSE : { name: 'open-recipe-corpus', license: 'CC BY-SA 4.0', url: 'https://github.com/Rippy1911/open-recipe-corpus' })
-        : (typeof COOKBOOK_LICENSE !== 'undefined' ? COOKBOOK_LICENSE : null);
+    const license = isExtra
+      ? (typeof EXTRA_SOURCES_LICENSE !== 'undefined' ? EXTRA_SOURCES_LICENSE : { name: sourceName, license: 'Open recipe source', url: src })
+      : isBased
+        ? (typeof BASEDCOOKING_LICENSE !== 'undefined' ? BASEDCOOKING_LICENSE : { name: 'based.cooking', license: 'Unlicense', url: 'https://based.cooking/' })
+        : isOpen
+          ? (typeof OPENCORPUS_LICENSE !== 'undefined' ? OPENCORPUS_LICENSE : { name: 'open-recipe-corpus', license: 'CC BY-SA 4.0', url: 'https://github.com/Rippy1911/open-recipe-corpus' })
+          : (typeof COOKBOOK_LICENSE !== 'undefined' ? COOKBOOK_LICENSE : null);
 
     return {
       id: record.id,
+      mealId: record.mealId ? String(record.mealId) : '',
       title: clean(record.title) || 'Untitled recipe',
       category,
       cuisine: normalizeCuisine(record.cuisine),
-      area: '',
+      area: clean(record.area),
       country: '',
       thumb: clean(record.image),
       instructions,
@@ -170,8 +192,9 @@ const LiveAPI = (() => {
       source: src,
       sourceName,
       sourceHost,
-      sourceWeight: 14,
-      youtube: '',
+      sourceWeight: isExtra ? Math.max(12, pubInfo.weight || 12) : 14,
+      youtube: safeUrl(record.youtube),
+      origin: clean(record.origin),
       license,
       sourceType: 'cookbook',
       fetchedAt: Date.now()
@@ -292,85 +315,153 @@ const LiveAPI = (() => {
     };
   }
 
+  function refreshCatalogMeta(catalog) {
+    catalog.meals.sort((a, b) =>
+      a.title.localeCompare(b.title, undefined, { sensitivity: 'base' })
+    );
+    catalog.countries = uniq(catalog.meals.map(m => m.country).filter(c => c && c !== 'Unknown'))
+      .sort((a, b) => a.localeCompare(b));
+    const presentCuisines = uniq(catalog.meals.map(m => normalizeCuisine(m.cuisine)).filter(c => c && c !== 'Other'));
+    catalog.cuisines = CUISINE_ORDER.filter(c => presentCuisines.includes(c));
+    // Keep the filter focused: only show curated cuisines.
+  }
+
+  async function fetchLiveCatalog(onProgress) {
+    const [categoryResult, areaResult] = await Promise.allSettled([
+      fetchJSON('list.php?c=list'),
+      fetchJSON('list.php?a=list')
+    ]);
+
+    const categoryRows = categoryResult.status === 'fulfilled'
+      ? (categoryResult.value.meals || []) : [];
+    const categories = uniq(categoryRows.map(r => clean(r.strCategory))).length
+      ? uniq(categoryRows.map(r => clean(r.strCategory)))
+      : FALLBACK_CATEGORIES.slice();
+
+    const areaMap = new Map();
+    if (areaResult.status === 'fulfilled') {
+      for (const row of (areaResult.value.meals || [])) {
+        const country = clean(row.strCountry);
+        const areas = String(row.strArea || '').split(',').map(x => x.trim()).filter(Boolean);
+        for (const area of areas) if (country && area) areaMap.set(area, country);
+      }
+    }
+
+    const mealMap = new Map();
+    const failed = [];
+    let done = 0;
+    await mapLimit(categories, 5, async (category) => {
+      try {
+        const data = await fetchJSON(`filter.php?c=${encodeURIComponent(category)}`);
+        for (const meal of (data.meals || [])) {
+          if (!meal || !meal.idMeal || mealMap.has(String(meal.idMeal))) continue;
+          const country = normalizeCountry(meal.strCountry, meal.strArea, areaMap);
+          mealMap.set(String(meal.idMeal), normalizeCatalogMeal(meal, country, category));
+        }
+      } catch (err) {
+        failed.push(category);
+      } finally {
+        done++;
+        if (onProgress) onProgress({ done, total: categories.length, failed: failed.length });
+      }
+    });
+    return { mealMap, categories, areaMap, failed };
+  }
+
+  function buildCookbookCatalog() {
+    const cookbookMeals = [];
+    const bundledMealIds = new Set();
+    const bundledTitles = new Set();
+    cache.familyIndex = new Map();
+
+    for (const record of cookbookRecipes()) {
+      if (!record || !record.id) continue;
+      if (JUNK_TITLE_RE.test(String(record.title || ''))) continue;
+      const detail = normalizeCookbookDetail(record);
+      cache.details.set(detail.id, detail);
+      const summary = cookbookSummary(record, detail);
+      cookbookMeals.push(summary);
+      if (detail.mealId) bundledMealIds.add(detail.mealId);
+      const tkey = detail.title.toLowerCase().replace(/[^a-z0-9]+/g, '');
+      if (tkey) bundledTitles.add(tkey);
+      for (const fam of summary.families) {
+        if (!fam) continue;
+        let set = cache.familyIndex.get(fam);
+        if (!set) { set = new Set(); cache.familyIndex.set(fam, set); }
+        set.add(summary.id);
+      }
+    }
+    return { cookbookMeals, bundledMealIds, bundledTitles };
+  }
+
   async function loadCatalog(onProgress) {
     if (cache.catalog) return cache.catalog;
     if (cache.catalogPromise) return cache.catalogPromise;
 
     cache.catalogPromise = (async () => {
-      const [categoryResult, areaResult] = await Promise.allSettled([
-        fetchJSON('list.php?c=list'),
-        fetchJSON('list.php?a=list')
-      ]);
-
-      const categoryRows = categoryResult.status === 'fulfilled'
-        ? (categoryResult.value.meals || []) : [];
-      const categories = uniq(categoryRows.map(r => clean(r.strCategory))).length
-        ? uniq(categoryRows.map(r => clean(r.strCategory)))
-        : FALLBACK_CATEGORIES.slice();
-
-      const areaMap = new Map();
-      if (areaResult.status === 'fulfilled') {
-        for (const row of (areaResult.value.meals || [])) {
-          const country = clean(row.strCountry);
-          const areas = String(row.strArea || '').split(',').map(x => x.trim()).filter(Boolean);
-          for (const area of areas) if (country && area) areaMap.set(area, country);
-        }
-      }
-
-      const mealMap = new Map();
-      const failed = [];
-      let done = 0;
-      await mapLimit(categories, 5, async (category) => {
-        try {
-          const data = await fetchJSON(`filter.php?c=${encodeURIComponent(category)}`);
-          for (const meal of (data.meals || [])) {
-            if (!meal || !meal.idMeal || mealMap.has(String(meal.idMeal))) continue;
-            const country = normalizeCountry(meal.strCountry, meal.strArea, areaMap);
-            mealMap.set(String(meal.idMeal), normalizeCatalogMeal(meal, country, category));
-          }
-        } catch (err) {
-          failed.push(category);
-        } finally {
-          done++;
-          if (onProgress) onProgress({ done, total: categories.length, failed: failed.length });
-        }
-      });
-
-      const liveMeals = [...mealMap.values()];
-      const cookbookMeals = [];
-      for (const record of cookbookRecipes()) {
-        if (!record || !record.id) continue;
-        const detail = normalizeCookbookDetail(record);
-        cache.details.set(detail.id, detail);
-        cookbookMeals.push(cookbookSummary(record, detail));
-      }
-
-      const meals = [...liveMeals, ...cookbookMeals].sort((a, b) =>
-        a.title.localeCompare(b.title, undefined, { sensitivity: 'base' })
-      );
-
-      if (!meals.length) {
-        throw new Error('No recipes could be loaded. Check your connection and try again.');
-      }
-
-      const countries = uniq(meals.map(m => m.country).filter(c => c && c !== 'Unknown'))
-        .sort((a, b) => a.localeCompare(b));
-
-      const presentCuisines = uniq(meals.map(m => normalizeCuisine(m.cuisine)).filter(c => c && c !== 'Other'));
-      const cuisines = CUISINE_ORDER.filter(c => presentCuisines.includes(c));
-      // Keep the filter focused: only show curated cuisines.
-
+      // Build the bundled shelf first so the app is usable immediately, then
+      // merge any extra live TheMealDB records in the background.
+      const { cookbookMeals, bundledMealIds, bundledTitles } = buildCookbookCatalog();
       const catalog = {
-        meals,
-        countries,
-        cuisines,
-        liveCount: liveMeals.length,
+        meals: [...cookbookMeals],
+        countries: [],
+        cuisines: [],
+        liveCount: 0,
         cookbookCount: cookbookMeals.length,
-        categories,
-        areaMap,
-        failedCategories: failed,
+        categories: FALLBACK_CATEGORIES.slice(),
+        areaMap: new Map(),
+        failedCategories: [],
         fetchedAt: Date.now()
       };
+
+      let reportProgress = true;
+      const livePromise = fetchLiveCatalog(({ done, total, failed }) => {
+        if (reportProgress && onProgress) onProgress({ done, total, failed });
+      }).catch(() => null);
+
+      const mergeLive = (live) => {
+        if (!live || catalog._liveMerged) return;
+        catalog._liveMerged = true;
+        catalog.areaMap = live.areaMap;
+        if (live.categories.length) catalog.categories = live.categories;
+        catalog.failedCategories = live.failed;
+
+        const liveMeals = [];
+        for (const m of live.mealMap.values()) {
+          if (JUNK_TITLE_RE.test(String(m.title || ''))) continue;
+          if (bundledMealIds.has(String(m.id))) continue;
+          const tkey = clean(m.title).toLowerCase().replace(/[^a-z0-9]+/g, '');
+          if (tkey && bundledTitles.has(tkey)) continue;
+          liveMeals.push(m);
+        }
+        if (liveMeals.length) {
+          catalog.meals.push(...liveMeals);
+          catalog.liveCount = liveMeals.length;
+        }
+        refreshCatalogMeta(catalog);
+        catalog.fetchedAt = Date.now();
+        if (liveMeals.length && typeof window !== 'undefined' &&
+            typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          try { window.dispatchEvent(new CustomEvent('rw:catalog-updated')); } catch (err) {}
+        }
+      };
+
+      if (cookbookMeals.length) {
+        // The bundled shelf is complete enough to use right now; merge any live
+        // TheMealDB updates quietly when they arrive instead of delaying first paint.
+        reportProgress = false;
+        livePromise.then(result => { if (result) mergeLive(result); });
+        refreshCatalogMeta(catalog);
+      } else {
+        // No bundled recipes (for example a stubbed test page): live data is the catalog.
+        const live = await livePromise;
+        reportProgress = false;
+        mergeLive(live);
+      }
+
+      if (!catalog.meals.length) {
+        throw new Error('No recipes could be loaded. Check your connection and try again.');
+      }
       cache.catalog = catalog;
       return catalog;
     })();
@@ -706,10 +797,30 @@ const LiveAPI = (() => {
   }
 
   function dietFlags(recipe) {
-    const label = `${recipe.category} ${recipe.tags.join(' ')}`.toLowerCase();
-    const vegan = /\bvegan\b/.test(label);
-    const vegetarian = vegan || /\bvegetarian\b/.test(label);
-    return { vegan, vegetarian };
+    const label = `${recipe.category || ''} ${(recipe.tags || []).join(' ')}`.toLowerCase();
+    const taggedVegan = /\bvegan\b/.test(label);
+    const taggedVegetarian = taggedVegan || /\bvegetarian\b/.test(label);
+    if (!taggedVegetarian && !taggedVegan) {
+      return { vegan: false, vegetarian: false };
+    }
+
+    // Strictly validate against actual ingredients so mislabeled dishes
+    // (e.g. chicken or fish sauce tagged "Vegetarian") never slip through.
+    const ingText = (recipe.ingredients || [])
+      .map(i => `${i.name || ''} ${i.family || ''}`)
+      .join(' ')
+      .replace(SAFE_PLANT_PHRASES_RE, ' ')
+      .toLowerCase();
+    const titleText = String(recipe.title || '')
+      .replace(SAFE_PLANT_PHRASES_RE, ' ')
+      .toLowerCase();
+    const checkText = `${titleText} ${ingText}`;
+
+    if (NON_VEGETARIAN_RE.test(checkText)) {
+      return { vegan: false, vegetarian: false };
+    }
+    const isVegan = taggedVegan && !NON_VEGAN_RE.test(checkText);
+    return { vegan: isVegan, vegetarian: true };
   }
 
   function scoreRecipe(recipe, opts = {}) {
@@ -818,36 +929,37 @@ const LiveAPI = (() => {
   /* ------------------------------------------------------------
      detail fetching
      ------------------------------------------------------------ */
-  async function fetchDetail(id, catalogMeta, onProgress) {
+  async function fetchDetail(id, catalogMeta, onProgress, resolvePhoto = false) {
     if (cache.details.has(id)) {
       const cached = cache.details.get(id);
-      await ensurePhoto(cached);
+      if (resolvePhoto) await ensurePhoto(cached);
       if (onProgress) onProgress();
       return cached;
     }
     if (catalogMeta && catalogMeta.sourceType === 'cookbook') {
       const record = catalogMeta.cookbook;
       const detail = record ? normalizeCookbookDetail(record) : null;
-      if (detail) { await ensurePhoto(detail); cache.details.set(id, detail); }
+      if (detail) {
+        if (resolvePhoto) await ensurePhoto(detail);
+        cache.details.set(id, detail);
+      }
       if (onProgress) onProgress();
       return detail;
     }
     try {
-      // A single retry absorbs the transient network/rate-limit failures
-      // that would otherwise look like "nothing passed the gate".
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const data = await fetchJSON(`lookup.php?i=${encodeURIComponent(id)}`);
           const meal = (data.meals || [])[0];
           if (!meal) return null;
           const normalized = normalizeDetail(meal, catalogMeta);
-          await ensurePhoto(normalized);
+          if (resolvePhoto) await ensurePhoto(normalized);
           cache.details.set(id, normalized);
           cache.detailRaw.set(id, data);
           return normalized;
         } catch (err) {
           if (attempt === 1) return null;
-          await new Promise(resolve => setTimeout(resolve, 300));
+          await new Promise(resolve => setTimeout(resolve, 250));
         }
       }
       return null;
@@ -867,25 +979,33 @@ const LiveAPI = (() => {
     ['#556B2F','#2F3E1F','#D4A373'], ['#6D597A','#355070','#EAAC8B']
   ];
 
+  function truncateWord(str, max) {
+    const text = clean(str);
+    if (text.length <= max) return text;
+    const cut = text.slice(0, max - 1);
+    const space = cut.lastIndexOf(' ');
+    return (space > max * 0.5 ? cut.slice(0, space) : cut).trim() + '…';
+  }
+
   function svgPhoto(recipe) {
     const title = clean(recipe && (recipe.title || 'Recipe')) || 'Recipe';
     const sub = clean(recipe && (recipe.cuisine || recipe.category || 'Recipe')) || 'Recipe';
     const seed = Array.from(title).reduce((n, c) => n + c.charCodeAt(0), 0);
     const p = PHOTO_FALLBACKS[seed % PHOTO_FALLBACKS.length];
     const letter = title.charAt(0).toUpperCase() || 'R';
-    const safeTitle = title.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;').slice(0, 34);
-    const safeSub = sub.replace(/&/g,'&amp;').replace(/</g,'&lt;').slice(0, 28);
+    const safeTitle = truncateWord(title, 36).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+    const safeSub = truncateWord(sub, 30).replace(/&/g,'&amp;').replace(/</g,'&lt;');
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420" viewBox="0 0 640 420">
   <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${p[0]}"/><stop offset="100%" stop-color="${p[1]}"/></linearGradient></defs>
   <rect width="640" height="420" fill="url(#g)"/>
   <circle cx="520" cy="90" r="140" fill="${p[2]}" opacity="0.12"/>
   <circle cx="120" cy="360" r="120" fill="#ffffff" opacity="0.06"/>
-  <ellipse cx="320" cy="245" rx="132" ry="132" fill="#FBF7EC" opacity="0.13"/>
-  <ellipse cx="320" cy="245" rx="108" ry="108" fill="none" stroke="#FBF7EC" stroke-width="3" opacity="0.22"/>
-  <text x="320" y="268" text-anchor="middle" font-family="Georgia,serif" font-size="88" fill="#FBF7EC" opacity="0.9">${letter}</text>
-  <rect x="0" y="332" width="640" height="88" fill="rgba(20,16,12,0.28)"/>
-  <text x="32" y="372" font-family="system-ui,sans-serif" font-size="24" font-weight="600" fill="#FBF7EC">${safeTitle}</text>
-  <text x="32" y="398" font-family="system-ui,sans-serif" font-size="15" fill="#F1E3B0" opacity="0.9">${safeSub}</text>
+  <ellipse cx="320" cy="215" rx="124" ry="124" fill="#FBF7EC" opacity="0.13"/>
+  <ellipse cx="320" cy="215" rx="100" ry="100" fill="none" stroke="#FBF7EC" stroke-width="3" opacity="0.22"/>
+  <text x="320" y="238" text-anchor="middle" font-family="Georgia,serif" font-size="84" fill="#FBF7EC" opacity="0.9">${letter}</text>
+  <rect x="0" y="330" width="640" height="90" fill="rgba(20,16,12,0.34)"/>
+  <text x="32" y="370" font-family="system-ui,sans-serif" font-size="23" font-weight="600" fill="#FBF7EC">${safeTitle}</text>
+  <text x="32" y="397" font-family="system-ui,sans-serif" font-size="15" fill="#F1E3B0" opacity="0.9">${safeSub}</text>
 </svg>`;
     return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   }
@@ -947,49 +1067,69 @@ const LiveAPI = (() => {
     const cuisine = opts.cuisine || 'all';
     const minutes = typeof opts.minutes === 'number' ? opts.minutes : 999;
     const diet = opts.diet || 'all';
+    const matchMode = opts.matchMode === 'all' ? 'all' : 'best';
+    const sortBy = opts.sortBy || 'fit';
+    const keyword = clean(opts.query || '').toLowerCase();
     const offset = Math.max(0, Number(opts.offset) || 0);
-    const limit = Math.max(12, Math.min(60, Number(opts.limit) || 36));
+    const limit = Math.max(12, Math.min(120, Number(opts.limit) || 36));
     const pantryFamilies = new Set(opts.pantryFamilies || DEFAULT_PANTRY);
     const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+    const shouldAbort = typeof opts.shouldAbort === 'function' ? opts.shouldAbort : () => false;
 
     const userEntries = ingredients.map(item => typeof item === 'string'
       ? { name: item, family: familyOf(item) }
       : { name: item.name, family: item.family || familyOf(item.name) });
-    const userFamilies = new Set(userEntries.map(i => i.family));
+    const userFamilies = new Set(userEntries.map(i => i.family).filter(Boolean));
 
     const catalog = await loadCatalog();
+    if (shouldAbort()) return { aborted: true, results: [], rejected: [], scanned: 0, totalCandidates: 0, nextOffset: null, catalog: {} };
+
     let liveHits = null;
     let resolved = [];
-    if (ingredients.length) {
+    // The bundled shelf is indexed locally. Only pay for live TheMealDB ingredient
+    // lookups when there is no bundled shelf (tests/fallback) or a large set of
+    // unbundled live stubs; otherwise those network calls add seconds for ~1 extra recipe.
+    const liveStubCount = catalog.meals.filter(m => m.sourceType === 'live').length;
+    const shouldResolveLive = ingredients.length && liveStubCount > 0 &&
+      (catalog.cookbookCount === 0 || liveStubCount >= 250);
+    if (shouldResolveLive) {
       const result = await resolveIngredients(ingredients);
       liveHits = result.hits;
       resolved = result.resolved;
     }
+    if (shouldAbort()) return { aborted: true, results: [], rejected: [], scanned: 0, totalCandidates: 0, nextOffset: null, catalog: {} };
 
-    let pool = catalog.meals.filter(meal => {
-      const mealCuisine = normalizeCuisine(meal.cuisine);
-      return cuisine === 'all' || mealCuisine === cuisine;
-    });
-
-    const poolBeforeIngredients = pool.length;
     const hitMap = new Map();
     if (liveHits) {
       for (const [id, hit] of liveHits) hitMap.set(id, { count: hit.count });
     }
-    if (userFamilies.size) {
-      // Cookbook recipes are local: check their ingredients now so
-      // Bangladeshi and other cookbook dishes appear instantly.
-      for (const meal of pool) {
-        if (meal.sourceType !== 'cookbook' || !meal.families) continue;
-        let count = 0;
-        for (const family of meal.families) if (userFamilies.has(family)) count++;
-        if (count) hitMap.set(meal.id, { count });
+    // Instant inverted-index lookup across all bundled recipes (O(selected))
+    if (userFamilies.size && cache.familyIndex.size) {
+      for (const fam of userFamilies) {
+        const ids = cache.familyIndex.get(fam);
+        if (!ids) continue;
+        for (const id of ids) {
+          const prev = hitMap.get(id);
+          hitMap.set(id, { count: (prev ? prev.count : 0) + 1 });
+        }
       }
     }
 
-    if (hitMap.size) {
-      const idSet = new Set(hitMap.keys());
-      pool = pool.filter(meal => idSet.has(meal.id));
+    let pool = catalog.meals.filter(meal => {
+      if (cuisine !== 'all' && normalizeCuisine(meal.cuisine) !== cuisine) return false;
+      return true;
+    });
+    const poolBeforeIngredients = pool.length;
+
+    if (userFamilies.size) {
+      pool = pool.filter(meal => {
+        const hit = hitMap.get(meal.id);
+        if (!hit) return false;
+        if (matchMode === 'all' && meal.sourceType === 'cookbook') {
+          return hit.count >= userFamilies.size;
+        }
+        return true;
+      });
     }
 
     pool = pool.slice().sort((a, b) => {
@@ -1000,7 +1140,7 @@ const LiveAPI = (() => {
       return a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
     });
 
-    // Instant path: cookbook details are local. Fetch top live details only.
+    // Bundled recipes score instantaneously in memory (zero network calls).
     const cookbookBatch = pool.filter(m => m.sourceType === 'cookbook');
     const livePool = pool.filter(m => m.sourceType !== 'cookbook');
     const maxLive = userFamilies.size ? 120 : (cuisine !== 'all' ? 80 : 64);
@@ -1009,28 +1149,54 @@ const LiveAPI = (() => {
 
     const details = [];
     let done = 0;
-    const total = batch.length || 1;
+    const total = batch.length;
     if (onProgress) onProgress({ done: 0, total, scanned: 0 });
-    await mapLimit(batch, 8, async (meta) => {
-      const recipe = await fetchDetail(meta.id, meta, () => {
-        done++;
-        if (onProgress) onProgress({ done, total, scanned: done });
+
+    // Process bundled records synchronously first (zero photo API blocking!)
+    for (const meta of cookbookBatch) {
+      const detail = cache.details.get(meta.id) || (meta.cookbook ? normalizeCookbookDetail(meta.cookbook) : null);
+      if (detail) {
+        cache.details.set(meta.id, detail);
+        details.push(detail);
+      }
+      done++;
+    }
+    if (onProgress) onProgress({ done, total, scanned: done });
+
+    // Fetch live details only for unbundled TheMealDB stubs (never blocks on Wikipedia!)
+    if (liveBatch.length && !shouldAbort()) {
+      await mapLimit(liveBatch, 8, async (meta) => {
+        if (shouldAbort()) return;
+        const recipe = await fetchDetail(meta.id, meta, () => {
+          done++;
+          if (onProgress) onProgress({ done, total, scanned: done });
+        }, false);
+        if (recipe) details.push(recipe);
       });
-      if (recipe) details.push(recipe);
-    });
+    }
+    if (shouldAbort()) return { aborted: true, results: [], rejected: [], scanned: done, totalCandidates: 0, nextOffset: null, catalog: {} };
+
     const detailFailures = Math.max(0, liveBatch.length - details.filter(d => d.sourceType !== 'cookbook').length);
 
     const all = [];
     const reasons = { gate: 0, time: 0, diet: 0, ingredient: 0 };
     for (const recipe of details) {
+      if (keyword) {
+        const hay = `${recipe.title} ${recipe.cuisine} ${recipe.category} ${(recipe.tags || []).join(' ')} ${(recipe.ingredients || []).map(i => i.name).join(' ')}`.toLowerCase();
+        if (!hay.includes(keyword)) continue;
+      }
       const scored = scoreRecipe(recipe, { userFamilies, pantryFamilies, minutes, diet });
       if (!scored.timePass) reasons.time++;
       if (!scored.dietPass) reasons.diet++;
       if (userFamilies.size && !scored.ingredientPass) reasons.ingredient++;
       if (!scored.gatePass) reasons.gate++;
-      // Ingredient search: keep recipes that use what you have (makeable now first, then need-more).
-      // Browsing: keep recipes that clear the quality gate.
-      const keep = scored.timePass && scored.dietPass && (
+
+      // Strict "All selected" checks every ingredient family in the recipe,
+      // including pantry basics (which scoring otherwise leaves out of mainCount).
+      const recipeFamilies = new Set((recipe.ingredients || []).map(i => i.family).filter(Boolean));
+      const strictMatchPass = matchMode !== 'all' || !userFamilies.size ||
+        [...userFamilies].every(fam => recipeFamilies.has(fam));
+      const keep = scored.timePass && scored.dietPass && strictMatchPass && (
         userFamilies.size
           ? (scored.ingredientPass && (scored.gatePass || (scored.canMakeNow && scored.score >= 48) || scored.score >= 45))
           : scored.gatePass
@@ -1039,7 +1205,15 @@ const LiveAPI = (() => {
     }
 
     all.sort((a, b) => {
+      if (sortBy === 'time') {
+        return a.time - b.time || b.usedFamilies.length - a.usedFamilies.length || b.score - a.score || a.title.localeCompare(b.title);
+      }
+      if (sortBy === 'score') {
+        return b.score - a.score || b.usedFamilies.length - a.usedFamilies.length || a.time - b.time || a.title.localeCompare(b.title);
+      }
       if (userFamilies.size) {
+        // Makeable-now results always lead, then fewer missing items, then more
+        // selected ingredients used.
         return (b.canMakeNow ? 1 : 0) - (a.canMakeNow ? 1 : 0) ||
           (a.missingCount || 0) - (b.missingCount || 0) ||
           b.usedFamilies.length - a.usedFamilies.length ||
@@ -1047,7 +1221,10 @@ const LiveAPI = (() => {
           a.time - b.time ||
           a.title.localeCompare(b.title);
       }
-      return b.score - a.score || a.time - b.time || a.title.localeCompare(b.title);
+      return (b.thumb ? 1 : 0) - (a.thumb ? 1 : 0) ||
+        b.score - a.score ||
+        a.time - b.time ||
+        a.title.localeCompare(b.title);
     });
 
     const results = all.slice(offset, offset + limit);
@@ -1061,7 +1238,8 @@ const LiveAPI = (() => {
       bestRejected: all.find(r => !r.canMakeNow) || all[0] || null,
       scanned: batch.length,
       detailFailures,
-      totalCandidates: pool.length,
+      totalCandidates: all.length,
+      totalMatched: all.length,
       poolBeforeIngredients,
       nextOffset,
       offset,
@@ -1150,16 +1328,30 @@ const LiveAPI = (() => {
   function scaleNumberRange(rangeText, factor) {
     const text = String(rangeText || '');
     const quantity = `(?:\\d+(?:[.,]\\d+)?\\s*[${FRACTION_GLYPHS}]|\\d+\\s+\\d+\\s*\\/\\s*\\d+|\\d+\\s*\\/\\s*\\d+|\\d+(?:[.,]\\d+)?|[${FRACTION_GLYPHS}])`;
-    const pattern = new RegExp(`^(${quantity})(?:\\s*(?:-|–|to)\\s*(${quantity}))?`);
-    return text.replace(pattern, (full, first, second) => {
+    const leadPrefix = `(?:(?:about|approx\\.?|approximately|around|roughly|nearly|up to|at least|scant|heaping|generous|~)\\s+)?`;
+    const pattern = new RegExp(`^(${leadPrefix})(${quantity})(?:\\s*(?:-|–|to)\\s*(${quantity}))?`, 'i');
+    let scaled = text.replace(pattern, (full, prefix, first, second) => {
       const a = parseNumberToken(first);
       if (a == null) return full;
       const scaledA = a * factor;
-      if (second == null) return fmtAmount(scaledA);
+      if (second == null) return `${prefix}${fmtAmount(scaledA)}`;
       const b = parseNumberToken(second);
-      if (b == null) return fmtAmount(scaledA);
-      return `${fmtAmount(scaledA)}–${fmtAmount(b * factor)}`;
+      if (b == null) return `${prefix}${fmtAmount(scaledA)}`;
+      return `${prefix}${fmtAmount(scaledA)}–${fmtAmount(b * factor)}`;
     });
+
+    // Also scale parenthetical metric/imperial quantities such as "1 lb (450 g)"
+    const parenPattern = new RegExp(`\\((${quantity})(?:\\s*(?:-|–|to)\\s*(${quantity}))?(\\s*[a-zA-Z]+\\.?)\\)`, 'g');
+    scaled = scaled.replace(parenPattern, (full, first, second, unit) => {
+      const a = parseNumberToken(first);
+      if (a == null) return full;
+      const scaledA = a * factor;
+      if (second == null) return `(${fmtAmount(scaledA)}${unit})`;
+      const b = parseNumberToken(second);
+      if (b == null) return `(${fmtAmount(scaledA)}${unit})`;
+      return `(${fmtAmount(scaledA)}–${fmtAmount(b * factor)}${unit})`;
+    });
+    return scaled;
   }
 
   const UNIT_SINGULAR = {
@@ -1177,6 +1369,22 @@ const LiveAPI = (() => {
     return String(text).replace(/^1\s+([a-z]+)\b/i, (full, unit) => {
       const singular = UNIT_SINGULAR[unit.toLowerCase()];
       return singular ? `1 ${singular}` : full;
+    });
+  }
+
+  function scaleParentheticals(text, factor) {
+    const f = Number(factor);
+    if (!text || !Number.isFinite(f) || f <= 0 || Math.abs(f - 1) < 0.0001) return String(text || '');
+    const quantity = `(?:\\d+(?:[.,]\\d+)?\\s*[${FRACTION_GLYPHS}]|\\d+\\s+\\d+\\s*\\/\\s*\\d+|\\d+\\s*\\/\\s*\\d+|\\d+(?:[.,]\\d+)?|[${FRACTION_GLYPHS}])`;
+    const parenPattern = new RegExp(`\\((${quantity})(?:\\s*(?:-|–|to)\\s*(${quantity}))?(\\s*(?:g|kg|mg|ml|l|oz|lb|lbs|cup|cups|tbsp|tsp|cloves?|cm|mm|in|inch(?:es)?)\\.?)\\)`, 'gi');
+    return String(text).replace(parenPattern, (full, first, second, unit) => {
+      const a = parseNumberToken(first);
+      if (a == null) return full;
+      const scaledA = a * f;
+      if (second == null) return `(${fmtAmount(scaledA)}${unit})`;
+      const b = parseNumberToken(second);
+      if (b == null) return `(${fmtAmount(scaledA)}${unit})`;
+      return `(${fmtAmount(scaledA)}–${fmtAmount(b * f)}${unit})`;
     });
   }
 
@@ -1208,10 +1416,13 @@ const LiveAPI = (() => {
     splitSteps,
     parseIngredientInput,
     scaleMeasure,
+    scaleParentheticals,
     scaleNumberRange,
     fmtAmount,
     scoreLabel,
     dietFlags,
+    ensurePhoto,
+    svgPhoto,
     _cache: cache,
     _fetchJSON: fetchJSON
   };

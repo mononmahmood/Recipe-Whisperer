@@ -26,6 +26,17 @@ const DIET_OPTIONS = [
   { key: 'vegan', label: 'Vegan' }
 ];
 
+const MATCH_OPTIONS = [
+  { key: 'best', label: 'Best match' },
+  { key: 'all', label: 'All selected' }
+];
+
+const SORT_OPTIONS = [
+  { key: 'fit', label: 'Best fit' },
+  { key: 'time', label: 'Quickest' },
+  { key: 'score', label: 'Highest score' }
+];
+
 const QUICK_ADD = [
   ['eggs', 'eggs'],
   ['chicken', 'chicken'],
@@ -218,10 +229,14 @@ const SOURCE_DIRECTORY = [
     title: 'Recipe sources',
     note: 'Live records are fetched at runtime. Bundled shelves ship with the app and work without a signal.',
     items: [
-      { name: 'TheMealDB', url: 'https://www.themealdb.com/', note: 'Community recipe database. Fetched live; records often include the original publisher and a video.' },
+      { name: 'TheMealDB', url: 'https://www.themealdb.com/', note: 'Community recipe database with photos. Bundled snapshot plus live updates; records often link to publishers and videos.' },
       { name: 'Wikibooks Cookbook', url: 'https://en.wikibooks.org/wiki/Cookbook:Recipes', note: 'Bundled. Recipe text reused under CC BY-SA 4.0; every recipe links to its source page and edit history.' },
       { name: 'based.cooking', url: 'https://based.cooking/', note: 'Bundled. Recipes released into the public domain (Unlicense dedication); every recipe links to its source page.' },
-      { name: 'open-recipe-corpus', url: 'https://github.com/Rippy1911/open-recipe-corpus', note: 'Bundled (English). Structured recipes from Wikibooks/Wikisource sources under CC BY-SA 4.0; each record links to provenance.' }
+      { name: 'open-recipe-corpus', url: 'https://github.com/Rippy1911/open-recipe-corpus', note: 'Bundled (English). Structured recipes from Wikibooks/Wikisource sources under CC BY-SA 4.0; each record links to provenance.' },
+      { name: 'DummyJSON Recipes', url: 'https://dummyjson.com/recipes', note: 'Bundled curated dishes with full prep/cook times and photos.' },
+      { name: 'Forkgasm', url: 'https://github.com/LeaVerou/forkgasm', note: 'Bundled community-curated recipes with step-by-step instructions and photos.' },
+      { name: 'JSON Cookbook', url: 'https://github.com/micahcochran/json-cookbook', note: 'Bundled schema.org recipes with photos and original publisher links.' },
+      { name: 'Open RecipeDB', url: 'https://github.com/tabatkins/recipe-db', note: 'Bundled structured recipe collection with times, servings, and tags.' }
     ]
   },
   {

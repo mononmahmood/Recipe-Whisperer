@@ -18,6 +18,14 @@ const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
 const cap = (s) => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 const plural = (n, one, many) => n === 1 ? one : many;
 
+// Browsing explicitly ignores the ingredient list; otherwise a non-empty list is active.
+function usingIngredients() {
+  return state.scanMode !== 'browse' && state.ingredients.length > 0;
+}
+function activeIngredientFamilies() {
+  return new Set(usingIngredients() ? state.ingredients.map(i => i.family) : []);
+}
+
 function formatMinutes(n) {
   if (n == null || !Number.isFinite(n)) return '—';
   if (n >= 999) return 'Any time';
@@ -34,6 +42,9 @@ const state = {
   minutes: 999,
   cuisine: 'all',
   diet: 'all',
+  matchMode: 'best',
+  sortBy: 'fit',
+  keyword: '',
   pantry: new Set(DEFAULT_PANTRY),
   catalog: null,
   catalogLoading: false,
@@ -43,6 +54,7 @@ const state = {
   scanned: 0,
   totalCandidates: 0,
   nextOffset: null,
+  displayLimit: 36,
   hasScanned: false,
   scanMode: 'ingredients',
   scanPending: false,
@@ -75,10 +87,10 @@ let audioCtx = null;
 function renderChips() {
   const wrap = $('#chips');
   if (!state.ingredients.length) { wrap.innerHTML = ''; return; }
-  wrap.innerHTML = state.ingredients.map(i => `
+  wrap.innerHTML = state.ingredients.map((i, index) => `
     <span class="chip">
       <span>${esc(i.raw || i.name)}</span>
-      <button type="button" data-remove="${esc(i.family)}" aria-label="Remove ${esc(i.name)}">
+      <button type="button" data-remove="${esc(i.family)}" data-remove-index="${index}" aria-label="Remove ${esc(i.name)}">
         <svg class="icon"><use href="#i-x"/></svg>
       </button>
     </span>
@@ -87,12 +99,33 @@ function renderChips() {
 
 function renderQuickAdd() {
   const wrap = $('#quickAdd');
-  const have = new Set(state.ingredients.map(i => i.family));
+  const haveNames = new Set(state.ingredients.map(i => (i.name || i.raw || '').toLowerCase().trim()));
   wrap.innerHTML = QUICK_ADD.map(([key, label]) => {
-    const family = LiveAPI.familyOf(key);
-    const on = have.has(family);
+    const k = String(key || '').toLowerCase().trim();
+    const l = String(label || '').toLowerCase().trim();
+    const on = haveNames.has(k) || haveNames.has(l);
     return `<button type="button" class="quick-chip" data-quick="${esc(label)}" ${on ? 'disabled' : ''}>${on ? '✓ ' : '+ '}${esc(label)}</button>`;
   }).join('');
+}
+
+function renderMatch() {
+  const el = $('#matchChips');
+  if (!el || typeof MATCH_OPTIONS === 'undefined') return;
+  el.innerHTML = MATCH_OPTIONS.map(option => `
+    <button type="button" class="${state.matchMode === option.key ? 'is-on' : ''}" data-match="${esc(option.key)}" aria-pressed="${state.matchMode === option.key}">
+      ${esc(option.label)}
+    </button>
+  `).join('');
+}
+
+function renderSort() {
+  const select = $('#sortSelect');
+  if (!select || typeof SORT_OPTIONS === 'undefined') return;
+  const current = SORT_OPTIONS.some(s => s.key === state.sortBy) ? state.sortBy : 'fit';
+  state.sortBy = current;
+  select.innerHTML = SORT_OPTIONS.map(s =>
+    `<option value="${esc(s.key)}" ${s.key === current ? 'selected' : ''}>${esc(s.label)}</option>`
+  ).join('');
 }
 
 function renderTime() {
@@ -167,8 +200,6 @@ async function loadCatalog() {
     renderCuisineSelect();
     const sc=$('#statCatalog'), su=$('#statCuisines'); if(sc) sc.textContent=catalog.meals.length; if(su) su.textContent=catalog.cuisines.length;
     updateScanUI();
-    // Warm the ingredient index in the background. It is still memory-only.
-    LiveAPI.loadIngredients().catch(() => {});
   } catch (err) {
     state.catalogLoading = false;
     state.catalogError = err && err.message ? err.message : 'Could not load the recipes.';
@@ -194,38 +225,61 @@ function resetScan() {
   state.lastScan = null;
 }
 
-function scheduleScan(delay = 120) {
+function cancelScan() {
+  clearTimeout(scanTimer);
+  if (!state.scanning && !state.scanPending) return;
+  state.scanToken++;
+  state.scanning = false;
+  state.scanPending = false;
+  state.hasScanned = state.results.length > 0;
+  updateScanUI();
+  renderResults();
+  toast('Search cancelled.');
+}
+
+function scheduleScan(delay = 80, opts = {}) {
   if (!state.ingredients.length && state.scanMode !== 'browse') {
     resetScan();
     updateScanUI();
     renderResults();
     return;
   }
+  const preserveLimit = !!opts.preserveLimit;
+  const prevLimit = preserveLimit ? Math.max(36, state.results.length) : 36;
   clearTimeout(scanTimer);
   resetScan();
+  state.displayLimit = prevLimit;
   state.scanPending = true;
   updateScanUI();
   renderResults();
   scanTimer = setTimeout(() => {
     state.scanPending = false;
-    runScan({ append: false });
+    runScan({ append: false, limit: prevLimit });
   }, delay);
 }
 
-function scheduleFilterScan(delay = 80) {
+function scheduleFilterScan(delay = 60, opts = {}) {
   if (!state.ingredients.length) state.scanMode = 'browse';
-  scheduleScan(delay);
+  scheduleScan(delay, opts);
 }
 
 async function runScan(opts = {}) {
   const append = !!opts.append;
-  if (state.scanning) return;
+  if (state.scanning && !append) {
+    // Allow starting a fresh scan cleanly instead of ignoring the user.
+    state.scanToken++;
+    state.scanning = false;
+  } else if (state.scanning) {
+    return;
+  }
 
   if (!append && !state.ingredients.length && state.scanMode !== 'browse') {
     return;
   }
 
-  state.scanMode = state.ingredients.length ? 'ingredients' : 'browse';
+  const limit = Math.max(36, Math.min(120, Number(opts.limit) || (append ? 36 : state.displayLimit || 36)));
+  const browsing = state.scanMode === 'browse' || !state.ingredients.length;
+  state.scanMode = browsing ? 'browse' : 'ingredients';
   state.scanning = true;
   state.scanPending = false;
   state.scanError = '';
@@ -245,13 +299,17 @@ async function runScan(opts = {}) {
 
   try {
     const result = await LiveAPI.scan({
-      ingredients: state.ingredients,
+      ingredients: browsing ? [] : state.ingredients,
       cuisine: state.cuisine,
       minutes: state.minutes,
       diet: state.diet,
+      matchMode: state.matchMode,
+      sortBy: state.sortBy,
+      query: state.keyword,
       pantryFamilies: [...state.pantry],
       offset: append ? (state.nextOffset || 0) : 0,
-      limit: 36,
+      limit,
+      shouldAbort: () => token !== state.scanToken,
       onProgress: (progress) => {
         if (token !== state.scanToken) return;
         state.scanProgress = progress;
@@ -259,7 +317,7 @@ async function runScan(opts = {}) {
       }
     });
 
-    if (token !== state.scanToken) return;
+    if (token !== state.scanToken || result.aborted) return;
 
     if (append) {
       const seen = new Set(state.results.map(r => r.id));
@@ -270,7 +328,8 @@ async function runScan(opts = {}) {
         }
       }
       state.rejected = [...state.rejected, ...result.rejected].sort((a, b) => b.score - a.score).slice(0, 30);
-      state.scanned += result.scanned;
+      state.scanned = Math.max(state.scanned, result.scanned);
+      state.displayLimit = state.results.length;
     } else {
       state.results = result.results;
       state.rejected = result.rejected;
@@ -278,7 +337,13 @@ async function runScan(opts = {}) {
     }
 
     state.results.sort((a, b) => {
-      if (state.ingredients.length) {
+      if (state.sortBy === 'time') {
+        return a.time - b.time || b.usedFamilies.length - a.usedFamilies.length || b.score - a.score || a.title.localeCompare(b.title);
+      }
+      if (state.sortBy === 'score') {
+        return b.score - a.score || b.usedFamilies.length - a.usedFamilies.length || a.time - b.time || a.title.localeCompare(b.title);
+      }
+      if (usingIngredients()) {
         return (b.canMakeNow ? 1 : 0) - (a.canMakeNow ? 1 : 0) ||
           (a.missingCount || 0) - (b.missingCount || 0) ||
           b.usedFamilies.length - a.usedFamilies.length ||
@@ -286,7 +351,10 @@ async function runScan(opts = {}) {
           a.time - b.time ||
           a.title.localeCompare(b.title);
       }
-      return b.score - a.score || a.time - b.time || a.title.localeCompare(b.title);
+      return (b.thumb ? 1 : 0) - (a.thumb ? 1 : 0) ||
+        b.score - a.score ||
+        a.time - b.time ||
+        a.title.localeCompare(b.title);
     });
     state.totalCandidates = result.totalCandidates;
     state.nextOffset = result.nextOffset;
@@ -301,8 +369,28 @@ async function runScan(opts = {}) {
       state.scanning = false;
       updateScanUI();
       renderResults();
+      upgradeMissingCardPhotos(token);
     }
   }
+}
+
+async function upgradeMissingCardPhotos(token) {
+  const candidates = state.results.filter(r => !r.thumb && !r._photoAttempted).slice(0, 12);
+  if (!candidates.length || typeof LiveAPI.ensurePhoto !== 'function') return;
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < candidates.length && token === state.scanToken) {
+      const recipe = candidates[cursor++];
+      recipe._photoAttempted = true;
+      await LiveAPI.ensurePhoto(recipe);
+      if (token !== state.scanToken) return;
+      if (recipe.thumb && !recipe.thumb.startsWith('data:')) {
+        const card = $(`#cards [data-open="${CSS.escape(String(recipe.id))}"] img`);
+        if (card) card.src = recipe.thumb;
+      }
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
 }
 
 /* ============================================================
@@ -333,19 +421,21 @@ function updateScanUI() {
   } else if (state.scanning) {
     const done = state.scanProgress.done;
     const total = state.scanProgress.total;
-    copy.innerHTML = `Searching recipes… <strong>${done}/${total || '…'}</strong> checked.`;
+    copy.innerHTML = total
+      ? `Searching recipes… <strong>${done}/${total}</strong> checked.`
+      : 'Checking matching recipes…';
   } else if (state.scanPending) {
     copy.innerHTML = 'Updating results…';
   } else if (state.hasScanned) {
     if (state.results.length) {
       const makeNow = state.results.filter(r => r.canMakeNow).length;
-      let text = `Found <strong>${state.results.length}</strong> recipes from ${state.totalCandidates} matches.`;
-      if (state.ingredients.length && makeNow) text += ` <strong>${makeNow}</strong> can be made with what you have.`;
+      let text = `Found <strong>${state.results.length}</strong> ${plural(state.results.length, 'recipe', 'recipes')} from ${state.totalCandidates} ${plural(state.totalCandidates, 'match', 'matches')}.`;
+      if (usingIngredients() && makeNow) text += ` <strong>${makeNow}</strong> can be made with what you have.`;
       if (state.lastScan && state.lastScan.detailFailures) text += ` ${state.lastScan.detailFailures} could not be loaded.`;
       if (state.nextOffset != null) text += ' More below.';
       copy.innerHTML = text;
     } else {
-      copy.innerHTML = `No matches yet. Try another ingredient, pick a cuisine, or open up the time.`;
+      copy.innerHTML = `No matches yet. Try another ingredient, switch to Best match, pick another cuisine, or open up the time.`;
     }
   } else {
     copy.innerHTML = state.catalog
@@ -357,6 +447,11 @@ function updateScanUI() {
   const catalogReady = !!state.catalog || !!state.catalogError;
   $('#scanBtn').disabled = state.scanning || !catalogReady;
   $('#browseBtn').disabled = state.scanning || !catalogReady;
+  const cancelBtn = $('#cancelBtn');
+  if (cancelBtn) cancelBtn.hidden = !state.scanning && !state.scanPending;
+
+  const kwWrap = $('#keywordWrap');
+  if (kwWrap) kwWrap.hidden = !state.hasScanned && !state.keyword;
 
   const canScanMore = state.hasScanned && state.nextOffset != null && !state.scanning && !state.scanPending;
   $('#scanMoreWrap').hidden = !canScanMore;
@@ -364,12 +459,14 @@ function updateScanUI() {
 
   const meta = $('#resultsMeta');
   if (state.scanning) {
-    meta.innerHTML = `Searching <strong>${state.scanProgress.done}</strong> / ${state.scanProgress.total || '…'}…`;
+    meta.innerHTML = state.scanProgress.total
+      ? `Searching <strong>${state.scanProgress.done}</strong> / ${state.scanProgress.total}`
+      : 'Searching…';
   } else if (state.scanPending) {
     meta.textContent = 'Updating…';
   } else if (state.hasScanned) {
     const makeNow = state.results.filter(r => r.canMakeNow).length;
-    meta.innerHTML = `<strong>${state.results.length}</strong> found${state.ingredients.length ? ` · <strong>${makeNow}</strong> ready now` : ''}`;
+    meta.innerHTML = `<strong>${state.results.length}</strong> of <strong>${state.totalCandidates}</strong> shown${usingIngredients() ? ` · <strong>${makeNow}</strong> ready now` : ''}`;
   } else {
     meta.textContent = 'No search yet.';
   }
@@ -384,11 +481,11 @@ function updateScanUI() {
     title.textContent = 'Finding recipes…';
   } else if (!state.hasScanned) {
     eyebrow.textContent = 'Results';
-    title.textContent = state.ingredients.length ? 'Ready to search.' : 'Add ingredients or browse.';
+    title.textContent = usingIngredients() ? 'Ready to search.' : 'Add ingredients or browse.';
   } else if (state.results.length) {
-    eyebrow.textContent = state.ingredients.length ? 'Best matches' : 'Recipes';
+    eyebrow.textContent = usingIngredients() ? 'Best matches' : 'Recipes';
     const makeNow = state.results.filter(r => r.canMakeNow).length;
-    title.textContent = state.ingredients.length && makeNow
+    title.textContent = usingIngredients() && makeNow
       ? `${makeNow} you can make now${state.results.length > makeNow ? `, plus ${state.results.length - makeNow} with a few more ingredients` : ''}.`
       : `${state.results.length} ${plural(state.results.length, 'recipe', 'recipes')} found.`;
   } else {
@@ -399,17 +496,18 @@ function updateScanUI() {
 
 function cardHTML(recipe, index) {
   const scoreClass = recipe.score >= 85 ? 'excellent' : recipe.score >= 75 ? 'strong' : 'good';
-  const fit = state.ingredients.length
+  const fit = usingIngredients()
     ? recipe.canMakeNow || recipe.missingCount === 0
       ? `You can make this now · uses ${recipe.usedFamilies.length} of yours`
       : `Uses <strong>${recipe.usedFamilies.length}</strong> of yours · add ${recipe.missingCount} more`
     : `${esc(recipe.sourceName || 'Recipe')} · ${esc(recipe.scoreLabel)}`;
-  const fitClass = state.ingredients.length
+  const fitClass = usingIngredients()
     ? ((recipe.canMakeNow || recipe.missingCount === 0) ? 'card-fit is-complete' : 'card-fit is-missing')
     : 'card-fit';
 
-  const fallbackPhoto = "data:image/svg+xml;charset=utf-8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2E6B53"/><stop offset="100%" stop-color="#1B4332"/></linearGradient></defs><rect width="640" height="420" fill="url(#g)"/><circle cx="320" cy="210" r="92" fill="#FBF7EC" opacity=".14"/><text x="320" y="228" text-anchor="middle" font-family="Georgia,serif" font-size="72" fill="#FBF7EC" opacity=".9">🍽</text></svg>');
-  const media = `<img src="${esc(recipe.thumb || fallbackPhoto)}" alt="${esc(recipe.title)}" loading="${index < 3 ? 'eager' : 'lazy'}" decoding="async" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='${fallbackPhoto}'">`;
+  const fallbackPhoto = LiveAPI.svgPhoto(recipe);
+  const src = recipe.thumb || fallbackPhoto;
+  const media = `<img src="${esc(src)}" data-fallback="${esc(fallbackPhoto)}" alt="${esc(recipe.title)}" loading="${index < 6 ? 'eager' : 'lazy'}" decoding="async" referrerpolicy="no-referrer">`;
 
   return `<button type="button" class="recipe-card" data-open="${esc(recipe.id)}" style="--i:${index}">
     <span class="card-media">
@@ -471,7 +569,7 @@ function emptyHTML() {
 
   const failures = state.lastScan && state.lastScan.detailFailures ? state.lastScan.detailFailures : 0;
   const failureNote = failures ? ` ${failures} could not be loaded.` : '';
-  if (state.ingredients.length) {
+  if (usingIngredients()) {
     return `<div class="empty-icon"><svg class="icon"><use href="#i-search"/></svg></div>
       <h3>No matching recipes found.</h3>
       <p>Nothing in the catalog uses those ingredients with the current filters.${failureNote} Try removing one ingredient, picking another cuisine, or giving it more time.</p>
@@ -521,7 +619,8 @@ function addIngredientText(text) {
   let duplicate = 0;
   let pantryOnly = 0;
   for (const item of parsed) {
-    if (state.ingredients.some(i => i.family === item.family)) {
+    const itemName = (item.name || item.raw || '').toLowerCase().trim();
+    if (state.ingredients.some(i => i.family === item.family && (i.name || i.raw || '').toLowerCase().trim() === itemName)) {
       duplicate++;
       continue;
     }
@@ -530,11 +629,10 @@ function addIngredientText(text) {
     if (state.pantry.has(item.family)) pantryOnly++;
   }
 
-  state.scanMode = 'ingredients';
-  renderChips();
-  renderQuickAdd();
-
   if (added) {
+    state.scanMode = 'ingredients';
+    renderChips();
+    renderQuickAdd();
     if (added === pantryOnly) {
       toast('That is already a pantry basic. Add a main ingredient for a better match.');
       updateScanUI();
@@ -547,13 +645,18 @@ function addIngredientText(text) {
   }
 }
 
-function removeIngredient(family) {
-  state.ingredients = state.ingredients.filter(i => i.family !== family);
+function removeIngredient(family, index) {
+  if (Number.isInteger(index) && index >= 0 && index < state.ingredients.length) {
+    state.ingredients.splice(index, 1);
+  } else {
+    const at = state.ingredients.findIndex(i => i.family === family);
+    if (at >= 0) state.ingredients.splice(at, 1);
+  }
+  state.scanMode = 'ingredients';
   renderChips();
   renderQuickAdd();
   if (!state.ingredients.length) {
     resetScan();
-    state.scanMode = 'ingredients';
     updateScanUI();
     renderResults();
     return;
@@ -574,7 +677,7 @@ function openRecipe(id) {
   if (!found) return;
   if ($('#sideSheet').classList.contains('is-open')) closeSide();
   state.current = LiveAPI.scoreRecipe(found, {
-    userFamilies: new Set(state.ingredients.map(i => i.family)),
+    userFamilies: activeIngredientFamilies(),
     pantryFamilies: state.pantry,
     minutes: state.minutes,
     diet: state.diet
@@ -584,6 +687,17 @@ function openRecipe(id) {
   state.checkedIngs = new Set();
   renderRecipe();
   openLayer('#recipeSheet', '#scrim');
+  if (!state.current.thumb && !state.current._photoAttempted && typeof LiveAPI.ensurePhoto === 'function') {
+    const openedId = state.current.id;
+    state.current._photoAttempted = true;
+    LiveAPI.ensurePhoto(state.current).then(updated => {
+      if (!state.current || state.current.id !== openedId) return;
+      if (updated && updated.thumb && !updated.thumb.startsWith('data:')) {
+        const heroImg = $('#recipeSheet .detail-hero img');
+        if (heroImg) heroImg.src = updated.thumb;
+      }
+    }).catch(() => {});
+  }
 }
 
 function closeRecipe() {
@@ -607,7 +721,8 @@ function sourceRowHTML(recipe) {
   const items = [];
   if (recipe.source) {
     const sourceNote = recipe.sourceType === 'cookbook'
-      ? (recipe.sourceHost === 'based.cooking' ? 'Public domain dedication · original page'
+      ? (recipe.origin ? `Bundled ${recipe.origin} record · original source link`
+        : recipe.sourceHost === 'based.cooking' ? 'Public domain dedication · original page'
         : recipe.sourceName === 'open-recipe-corpus' ? 'CC BY-SA 4.0 · provenance and source link'
         : 'CC BY-SA 4.0 · original page and edit history')
       : (recipe.sourceHost || 'Open the publisher');
@@ -631,12 +746,13 @@ function sourceRowHTML(recipe) {
 function ingredientListHTML(recipe, factor) {
   return recipe.ingredients.map((ing, index) => {
     const amount = ing.measure ? LiveAPI.scaleMeasure(ing.measure, factor) : '';
+    const name = LiveAPI.scaleParentheticals ? LiveAPI.scaleParentheticals(ing.name, factor) : ing.name;
     const checked = state.checkedIngs.has(index);
     const pantry = state.pantry.has(ing.family);
     return `<li>
-      <button type="button" class="ing-row ${checked ? 'is-checked' : ''}" data-act="ing" data-key="${index}" aria-pressed="${checked}" aria-label="Tick off ${esc(ing.name)}">
+      <button type="button" class="ing-row ${checked ? 'is-checked' : ''}" data-act="ing" data-key="${index}" aria-pressed="${checked}" aria-label="Tick off ${esc(name)}">
         <span class="ing-check"><svg class="icon"><use href="#i-check"/></svg></span>
-        <span class="ing-text">${amount ? `<strong>${esc(amount)}</strong> ` : ''}${esc(ing.name)}${pantry ? '<span class="ing-pantry">pantry</span>' : ''}</span>
+        <span class="ing-text">${amount ? `<strong>${esc(amount)}</strong> ` : ''}${esc(name)}${pantry ? '<span class="ing-pantry">pantry</span>' : ''}</span>
       </button>
     </li>`;
   }).join('');
@@ -659,7 +775,7 @@ function renderRecipe() {
 
   const factor = state.detailTarget / state.detailBase;
   const missing = recipe.missing || [];
-  const fitText = state.ingredients.length
+  const fitText = usingIngredients()
     ? (missing.length
       ? `Uses ${recipe.usedFamilies.length} of ${recipe.mainCount} main ingredients.`
       : 'You listed every main ingredient.')
@@ -676,13 +792,16 @@ function renderRecipe() {
     top.removeAttribute('href');
   }
 
-  const fallbackHero = "data:image/svg+xml;charset=utf-8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="960" height="520"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2E6B53"/><stop offset="100%" stop-color="#1B4332"/></linearGradient></defs><rect width="960" height="520" fill="url(#g)"/><circle cx="480" cy="260" r="110" fill="#FBF7EC" opacity=".14"/><text x="480" y="282" text-anchor="middle" font-family="Georgia,serif" font-size="88" fill="#FBF7EC" opacity=".9">🍽</text></svg>');
+  const fallbackHero = LiveAPI.svgPhoto(recipe);
+  const generatedPhoto = !recipe.thumb || /^data:image\/svg\+xml/i.test(recipe.thumb);
   const photoCredit = recipe.photoCredit
     ? (recipe.photoPage ? `<a href="${esc(recipe.photoPage)}" target="_blank" rel="noreferrer noopener">Photo: ${esc(recipe.photoCredit)}</a>` : `Photo: ${esc(recipe.photoCredit)}`)
-    : (recipe.sourceType === 'cookbook' ? 'Photo: recipe source' : 'Photo: TheMealDB');
-  const hero = `<div class="detail-hero"><img src="${esc(recipe.thumb || fallbackHero)}" alt="${esc(recipe.title)}" loading="eager" decoding="async" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='${fallbackHero}'"><span class="hero-credit">${photoCredit}</span></div>`;
+    : generatedPhoto
+      ? 'Photo: generated card'
+      : (recipe.sourceType === 'cookbook' ? `Photo: ${esc(recipe.origin || recipe.sourceName || 'recipe source')}` : 'Photo: TheMealDB');
+  const hero = `<div class="detail-hero"><img src="${esc(recipe.thumb || fallbackHero)}" data-fallback="${esc(fallbackHero)}" alt="${esc(recipe.title)}" loading="eager" decoding="async" referrerpolicy="no-referrer"><span class="hero-credit">${photoCredit}</span></div>`;
 
-  const missingHTML = !state.ingredients.length
+  const missingHTML = !usingIngredients()
     ? `<div class="callout warn" style="background:var(--sage-soft);border-color:#CFDFD2;color:#345D47"><strong>Browsing without an ingredient list.</strong> Add ingredients to see what you already have and what you would need to buy.</div>`
     : missing.length ? `<div class="callout missing">
     <div><strong>${missing.length} main ingredient${missing.length === 1 ? '' : 's'} missing.</strong> ${esc(fitText)}</div>
@@ -715,21 +834,21 @@ function renderRecipe() {
 
     <div class="scale-box">
       <div class="scale-side">
-        <strong>Scale to ${state.detailTarget} serving${state.detailTarget === 1 ? '' : 's'}</strong>
-        <small>${factor === 1 ? 'Original quantities' : `${LiveAPI.fmtAmount(factor)}× the original`}</small>
+        <strong>Scale to ${LiveAPI.fmtAmount(state.detailTarget)} serving${state.detailTarget === 1 ? '' : 's'}</strong>
+        <small>${Math.abs(factor - 1) < 0.0001 ? 'Original quantities' : `${LiveAPI.fmtAmount(factor)}× the original`}</small>
         <div class="stepper" role="group" aria-label="Target servings">
-          <button type="button" data-act="serv" data-dir="-1" aria-label="Fewer servings" ${state.detailTarget <= 1 ? 'disabled' : ''}><svg class="icon"><use href="#i-minus"/></svg></button>
-          <output aria-live="polite">${state.detailTarget}</output>
-          <button type="button" data-act="serv" data-dir="1" aria-label="More servings" ${state.detailTarget >= 24 ? 'disabled' : ''}><svg class="icon"><use href="#i-plus"/></svg></button>
+          <button type="button" data-act="serv" data-dir="-1" aria-label="Fewer servings" ${state.detailTarget <= 0.5 ? 'disabled' : ''}><svg class="icon"><use href="#i-minus"/></svg></button>
+          <input class="stepper-input" type="number" min="0.5" max="99" step="0.5" value="${state.detailTarget}" data-scale-input="target" aria-label="Target servings">
+          <button type="button" data-act="serv" data-dir="1" aria-label="More servings" ${state.detailTarget >= 99 ? 'disabled' : ''}><svg class="icon"><use href="#i-plus"/></svg></button>
         </div>
       </div>
       <div class="scale-side">
-        <strong>Recipe makes ${state.detailBase}</strong>
+        <strong>Recipe makes ${LiveAPI.fmtAmount(state.detailBase)}</strong>
         <small>Change this if the estimate is off.</small>
         <div class="stepper" role="group" aria-label="Recipe base servings">
-          <button type="button" data-act="base" data-dir="-1" aria-label="Fewer base servings" ${state.detailBase <= 1 ? 'disabled' : ''}><svg class="icon"><use href="#i-minus"/></svg></button>
-          <output>${state.detailBase}</output>
-          <button type="button" data-act="base" data-dir="1" aria-label="More base servings" ${state.detailBase >= 24 ? 'disabled' : ''}><svg class="icon"><use href="#i-plus"/></svg></button>
+          <button type="button" data-act="base" data-dir="-1" aria-label="Fewer base servings" ${state.detailBase <= 0.5 ? 'disabled' : ''}><svg class="icon"><use href="#i-minus"/></svg></button>
+          <input class="stepper-input" type="number" min="0.5" max="99" step="0.5" value="${state.detailBase}" data-scale-input="base" aria-label="Recipe base servings">
+          <button type="button" data-act="base" data-dir="1" aria-label="More base servings" ${state.detailBase >= 99 ? 'disabled' : ''}><svg class="icon"><use href="#i-plus"/></svg></button>
         </div>
       </div>
     </div>
@@ -745,21 +864,25 @@ function renderRecipe() {
 
     <div class="tip-box">
       <h4><svg class="icon"><use href="#i-shield"/></svg>Why this recipe scored ${recipe.score}</h4>
-      <p>${esc(recipe.scoreLabel)} at ${recipe.score}/100. ${state.ingredients.length
+      <p>${esc(recipe.scoreLabel)} at ${recipe.score}/100. ${usingIngredients()
         ? `It uses ${recipe.usedFamilies.length || 0} of ${recipe.mainCount} main ingredients.`
         : 'No ingredient list was set, so ingredient fit is not counted against it.'} The score adds ingredient fit, source trust, method detail, record completeness and time practicality. Times and servings are estimates.</p>
     </div>
 
     <div class="detail-actions">
-      ${missing.length && state.ingredients.length ? '<button type="button" class="btn ghost-btn" data-act="add-missing">Add missing</button>' : ''}
+      ${missing.length && usingIngredients() ? '<button type="button" class="btn ghost-btn" data-act="add-missing">Add missing</button>' : ''}
+      <button type="button" class="btn ghost-btn" data-act="copy-recipe">Copy recipe</button>
+      <button type="button" class="btn ghost-btn" data-act="print-recipe">Print</button>
       <button type="button" class="btn primary" data-act="cook"><svg class="icon"><use href="#i-play"/></svg>Start cooking</button>
     </div>
     <p class="recipe-note">${recipe.sourceType === 'cookbook'
-      ? (recipe.sourceHost === 'based.cooking'
-        ? 'From based.cooking (public domain dedication). The source link opens the original page.'
-        : recipe.sourceName === 'open-recipe-corpus'
-          ? 'From open-recipe-corpus (CC BY-SA 4.0), based on Wikibooks/Wikisource sources. Some English text may be machine-translated; the source link has provenance.'
-          : 'From the Wikibooks Cookbook (CC BY-SA 4.0). The source link carries attribution and edit history.')
+      ? (recipe.origin
+        ? `From ${esc(recipe.origin)} (bundled open recipe collection). The source link opens the original page.`
+        : recipe.sourceHost === 'based.cooking'
+          ? 'From based.cooking (public domain dedication). The source link opens the original page.'
+          : recipe.sourceName === 'open-recipe-corpus'
+            ? 'From open-recipe-corpus (CC BY-SA 4.0), based on Wikibooks/Wikisource sources. Some English text may be machine-translated; the source link has provenance.'
+            : 'From the Wikibooks Cookbook (CC BY-SA 4.0). The source link carries attribution and edit history.')
       : 'From TheMealDB. Publisher and video links open the original pages.'} Nothing here is saved.</p>
   `;
   $('#sheetBody').scrollTop = 0;
@@ -771,12 +894,12 @@ function onSheetClick(e) {
   const act = btn.dataset.act;
 
   if (act === 'serv') {
-    state.detailTarget = clamp(state.detailTarget + Number(btn.dataset.dir), 1, 24);
+    const step = Number(btn.dataset.dir);
+    state.detailTarget = clamp(Math.round((state.detailTarget + step) * 2) / 2, 0.5, 99);
     renderRecipe();
   } else if (act === 'base') {
-    const old = state.detailBase;
-    state.detailBase = clamp(state.detailBase + Number(btn.dataset.dir), 1, 24);
-    if (state.detailTarget === old) state.detailTarget = state.detailBase;
+    const step = Number(btn.dataset.dir);
+    state.detailBase = clamp(Math.round((state.detailBase + step) * 2) / 2, 0.5, 99);
     renderRecipe();
   } else if (act === 'ing') {
     const key = Number(btn.dataset.key);
@@ -789,8 +912,43 @@ function onSheetClick(e) {
     startTimer(Number(btn.dataset.sec), btn);
   } else if (act === 'add-missing') {
     addMissingToShoppingList();
+  } else if (act === 'copy-recipe') {
+    copyCurrentRecipe();
+  } else if (act === 'print-recipe') {
+    window.print();
   } else if (act === 'cook') {
     openCook();
+  }
+}
+
+function copyCurrentRecipe() {
+  const recipe = selectedRecipe();
+  if (!recipe) return;
+  const factor = state.detailTarget / state.detailBase;
+  const lines = [
+    recipe.title,
+    `Serves: ${LiveAPI.fmtAmount(state.detailTarget)} (scaled from ${LiveAPI.fmtAmount(state.detailBase)})`,
+    `Time: ~${formatMinutes(recipe.time)}`,
+    '',
+    'Ingredients:',
+    ...recipe.ingredients.map(ing => {
+      const amount = ing.measure ? LiveAPI.scaleMeasure(ing.measure, factor) : '';
+      const name = LiveAPI.scaleParentheticals ? LiveAPI.scaleParentheticals(ing.name, factor) : ing.name;
+      return `- ${amount ? amount + ' ' : ''}${name}`;
+    }),
+    '',
+    'Method:',
+    ...recipe.steps.map((s, i) => `${i + 1}. ${s}`)
+  ];
+  if (recipe.source) lines.push('', `Source: ${recipe.source}`);
+  const text = lines.join('\n');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(
+      () => toast('Recipe copied to clipboard.'),
+      () => toast('Could not copy recipe.')
+    );
+  } else {
+    toast('Clipboard is unavailable in this browser.');
   }
 }
 
@@ -922,9 +1080,9 @@ function renderSide(preserveScroll) {
     </div>` : '';
     body.innerHTML = `<h2 class="side-title">Sources &amp; data</h2>
       <div class="policy-box">
-        <h3>Two shelves, plus links</h3>
-        <p>Live records come from <strong>TheMealDB</strong> when you scan. The community shelf is the <strong>Wikibooks Cookbook</strong>, bundled with the app so it works offline. Its recipe text is reused under CC BY-SA 4.0, and every cookbook recipe links back to its page and edit history.</p>
-        <p>BBC Good Food, Serious Eats, NYT Cooking, YouTube and Reddit are linked for a second look. They are not scraped or copied into the scan; most either need a key or block browser requests.</p>
+        <h3>Bundled shelves, plus links</h3>
+        <p>Thousands of recipes ship with the app so search is instant and works offline: <strong>Wikibooks Cookbook</strong>, <strong>based.cooking</strong>, <strong>open-recipe-corpus</strong>, <strong>TheMealDB</strong>, <strong>DummyJSON</strong>, <strong>Forkgasm</strong>, <strong>JSON Cookbook</strong> and <strong>RecipeDB</strong>. Each record keeps its original source link and license note.</p>
+        <p>Live <strong>TheMealDB</strong> updates merge quietly after the page opens. BBC Good Food, Serious Eats, NYT Cooking, YouTube and Reddit are linked for a second look. They are not scraped or copied into the scan; most either need a key or block browser requests.</p>
       </div>
       ${searchGroup}
       ${SOURCE_DIRECTORY.map(group => `<div class="source-group">
@@ -934,7 +1092,7 @@ function renderSide(preserveScroll) {
           <strong>${esc(item.name)}</strong>${item.note ? `<small>${esc(item.note)}</small>` : ''}
         </a>`).join('')}
       </div>`).join('')}
-      <p class="list-note">One live catalog, one open cookbook, and links for when you want another opinion.</p>`;
+      <p class="list-note">One searchable catalog, several open shelves, and links for when you want another opinion.</p>`;
   }
 
   if (preserveScroll) body.scrollTop = scrollTop;
@@ -967,12 +1125,12 @@ function onSideClick(e) {
     else state.pantry.add(key);
     renderPantryLine();
     renderSide(true);
-    scheduleScan(120);
+    scheduleScan(80, { preserveLimit: true });
   } else if (act === 'reset-pantry') {
     state.pantry = new Set(DEFAULT_PANTRY);
     renderPantryLine();
     renderSide(true);
-    scheduleScan(120);
+    scheduleScan(80, { preserveLimit: true });
   }
 }
 
@@ -1071,7 +1229,8 @@ function renderCook() {
   const factor = state.detailTarget / state.detailBase;
   $('#cookIngredients').innerHTML = state.current.ingredients.map(ing => {
     const amount = ing.measure ? LiveAPI.scaleMeasure(ing.measure, factor) : '';
-    return `<div>${amount ? `<b>${esc(amount)}</b> ` : ''}${esc(ing.name)}</div>`;
+    const name = LiveAPI.scaleParentheticals ? LiveAPI.scaleParentheticals(ing.name, factor) : ing.name;
+    return `<div>${amount ? `<b>${esc(amount)}</b> ` : ''}${esc(name)}</div>`;
   }).join('');
 }
 
@@ -1221,12 +1380,19 @@ function loadDemo() {
   state.minutes = 40;
   state.cuisine = 'all';
   state.diet = 'all';
+  state.matchMode = 'best';
+  state.sortBy = 'fit';
+  state.keyword = '';
   state.scanMode = 'ingredients';
+  const kwInput = $('#keywordInput');
+  if (kwInput) kwInput.value = '';
   renderChips();
   renderQuickAdd();
   renderTime();
   renderCuisineSelect();
   renderDiet();
+  renderMatch();
+  renderSort();
   scheduleScan(120);
   scrollResults();
 }
@@ -1267,7 +1433,11 @@ function bind() {
 
   $('#chips').addEventListener('click', e => {
     const remove = e.target.closest('[data-remove]');
-    if (remove) { removeIngredient(remove.dataset.remove); return; }
+    if (remove) {
+      const idx = remove.dataset.removeIndex;
+      removeIngredient(remove.dataset.remove, idx == null ? undefined : Number(idx));
+      return;
+    }
     if (e.target.closest('#clearChips')) {
       state.ingredients = [];
       renderChips();
@@ -1301,18 +1471,84 @@ function bind() {
 
   $('#dietSelect').addEventListener('change', e => {
     state.diet = e.target.value;
-    scheduleFilterScan(250);
+    scheduleFilterScan(80);
   });
 
+  const matchChips = $('#matchChips');
+  if (matchChips) {
+    matchChips.addEventListener('click', e => {
+      const btn = e.target.closest('[data-match]');
+      if (!btn) return;
+      state.matchMode = btn.dataset.match === 'all' ? 'all' : 'best';
+      renderMatch();
+      if (state.ingredients.length) scheduleScan(40);
+    });
+  }
+
+  const sortSelect = $('#sortSelect');
+  if (sortSelect) {
+    sortSelect.addEventListener('change', e => {
+      state.sortBy = e.target.value || 'fit';
+      if (state.hasScanned) scheduleScan(40, { preserveLimit: true });
+    });
+  }
+
+  window.addEventListener('rw:catalog-updated', () => {
+    if (!state.catalog) return;
+    renderCuisineSelect();
+    const sc = $('#statCatalog'), su = $('#statCuisines');
+    if (sc) sc.textContent = state.catalog.meals.length;
+    if (su) su.textContent = state.catalog.cuisines.length;
+    updateScanUI();
+  });
+
+  const kwInput = $('#keywordInput');
+  if (kwInput) {
+    let kwTimer = null;
+    kwInput.addEventListener('input', e => {
+      state.keyword = e.target.value;
+      clearTimeout(kwTimer);
+      kwTimer = setTimeout(() => {
+        if (state.hasScanned || state.ingredients.length || state.scanMode === 'browse') {
+          scheduleScan(40);
+        }
+      }, 150);
+    });
+  }
+
   $('#scanBtn').addEventListener('click', () => {
-    if (!state.ingredients.length) state.scanMode = 'browse';
+    state.scanMode = state.ingredients.length ? 'ingredients' : 'browse';
     runScan({ append: false });
   });
   $('#browseBtn').addEventListener('click', () => {
     state.scanMode = 'browse';
     runScan({ append: false });
   });
+  const cancelBtn = $('#cancelBtn');
+  if (cancelBtn) cancelBtn.addEventListener('click', cancelScan);
   $('#scanMore').addEventListener('click', () => runScan({ append: true }));
+
+  // Capture-phase fallback so any broken/429 external image shows a titled card SVG
+  document.addEventListener('error', e => {
+    const img = e.target;
+    if (!img || img.tagName !== 'IMG') return;
+    const fb = img.dataset && img.dataset.fallback;
+    if (fb && img.src !== fb) {
+      img.dataset.fallback = '';
+      img.src = fb;
+    }
+  }, true);
+
+  $('#sheetBody').addEventListener('change', e => {
+    const input = e.target;
+    if (!input || !input.dataset || !input.dataset.scaleInput || !state.current) return;
+    const val = parseFloat(input.value);
+    if (!Number.isFinite(val) || val <= 0) { renderRecipe(); return; }
+    const next = clamp(Math.round(val * 2) / 2, 0.5, 99);
+    if (input.dataset.scaleInput === 'target') state.detailTarget = next;
+    else if (input.dataset.scaleInput === 'base') state.detailBase = next;
+    renderRecipe();
+  });
 
   $('#pantryLine').addEventListener('click', () => openSide('pantry'));
   $('#btnPantry').addEventListener('click', () => openSide('pantry'));
@@ -1411,6 +1647,8 @@ function init() {
   bind();
   renderScoreParts();
   renderDiet();
+  renderMatch();
+  renderSort();
   renderCuisineSelect();
   renderTime();
   renderChips();

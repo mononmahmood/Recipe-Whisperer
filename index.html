@@ -112,11 +112,20 @@
           <span>Diet</span>
           <select id="dietSelect" aria-label="Filter by diet"></select>
         </label>
+        <fieldset class="filter-block">
+          <legend>Ingredient match</legend>
+          <div class="seg" id="matchChips" role="group" aria-label="Ingredient match mode"></div>
+        </fieldset>
+        <label class="filter-block">
+          <span>Sort by</span>
+          <select id="sortSelect" aria-label="Sort recipes"></select>
+        </label>
       </div>
 
       <div class="tool-actions">
         <button class="btn primary lg" id="scanBtn" type="button">Find recipes</button>
         <button class="btn ghost" id="browseBtn" type="button">Browse picks</button>
+        <button class="btn ghost cancel-btn" id="cancelBtn" type="button" hidden><svg class="icon"><use href="#i-stop"/></svg>Cancel</button>
       </div>
 
       <p class="scan-copy subtle" id="scanCopy" role="status" aria-live="polite"></p>
@@ -137,7 +146,13 @@
         <p class="eyebrow" id="resultsEyebrow">Results</p>
         <h2 id="resultsTitle">Add ingredients to start.</h2>
       </div>
-      <p class="results-meta" id="resultsMeta"></p>
+      <div class="results-tools">
+        <label class="results-search" for="keywordInput" id="keywordWrap" hidden>
+          <svg class="icon"><use href="#i-search"/></svg>
+          <input id="keywordInput" type="search" placeholder="Filter results…" aria-label="Filter results by title or ingredient" autocomplete="off">
+        </label>
+        <p class="results-meta" id="resultsMeta"></p>
+      </div>
     </div>
     <div class="cards" id="cards"></div>
     <div class="empty" id="empty" hidden></div>
@@ -148,7 +163,7 @@
 </main>
 
 <footer class="foot wrap">
-  <span>Recipes from TheMealDB, Wikibooks Cookbook, based.cooking, and open-recipe-corpus. Publisher and video links open the original pages.</span>
+  <span>Recipes from TheMealDB, Wikibooks Cookbook, based.cooking, open-recipe-corpus, DummyJSON, Forkgasm, JSON Cookbook, and RecipeDB. Publisher and video links open the original pages.</span>
   <button type="button" id="footSources">Data sources &amp; credits</button>
 </footer>
 
@@ -201,6 +216,7 @@
 <script src="assets/data/cookbook-data.js"></script>
 <script src="assets/data/basedcooking-data.js"></script>
 <script src="assets/data/opencorpus-data.js"></script>
+<script src="assets/data/extra-recipes-data.js"></script>
 <script src="src/data-core.js"></script>
 <script src="src/live-api.js"></script>
 <script src="src/app.js"></script>
